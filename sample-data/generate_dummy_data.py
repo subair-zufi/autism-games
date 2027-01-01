@@ -1,15 +1,18 @@
-"""Generate a realistic dummy research dataset that matches the real export
-schema. Reuses app.scoring so the derived sheets are identical to production.
+"""Generate a dummy research dataset for the current study design:
 
-Participants play games across multiple days/sessions; some complete every
-skill, some drop out, some never touch certain tasks — to show the missingness
-and shape you'll actually analyse.
+  * the six VR (360) games only, two per trained skill;
+  * one user-experience record per visit (the trainer-console form);
+  * two pre/post measures: ATEC and the VR Programme Generalisation Schedule
+    (VR-PGS), both parent-reported, at T0 and T1.
 
-ALL VALUES ARE SYNTHETIC / FAKE. This is a format preview only.
+Telemetry sheets mirror the app's export columns and reuse app.scoring. ATEC and
+VR-PGS are entered outside the app, so their layouts are defined here.
 
-Run (from the repo root, with the server venv + openpyxl):
-    server/.venv/bin/python -m pip install openpyxl
-    PYTHONPATH=server server/.venv/bin/python sample-data/generate_dummy_data.py
+ALL VALUES ARE SYNTHETIC / FAKE. Improvement is built into them, so no result
+from this file says anything about the intervention.
+
+Run from the repo root (needs openpyxl):
+    PYTHONPATH=server python sample-data/generate_dummy_data.py
 
 Outputs the workbook + one CSV per sheet next to this script.
 """
@@ -26,7 +29,6 @@ from app.scoring import age_band, age_years, iq_band
 random.seed(20260718)
 
 OUT = os.path.dirname(os.path.abspath(__file__))
-os.makedirs(OUT, exist_ok=True)
 
 # --- participants -------------------------------------------------------------
 # (code, gender, dob, autism_level, iq, profile)
@@ -41,42 +43,41 @@ PARTICIPANTS = [
     ("P-008", "M", date(2016, 12, 1), "Level 3", 70, "partial"),
 ]
 
-# Which games each profile touches (skill coverage varies on purpose).
-EMOTION = ["emotionrecognition", "identifyemotions", "emotionrecognition360"]
-TURN = ["blocks", "rollback", "football360"]
-JA = ["museum", "discovery", "museum360"]
-VR_GAMES = {"emotionrecognition360", "identifyemotions360", "playroom360",
-            "football360", "museum360", "park360"}  # xrPresenting=1 + head telemetry
-
-PROFILE_GAMES = {
-    "completer": EMOTION + TURN + JA,                  # all three skills
-    "partial": EMOTION + JA,                           # skips turn-taking
-    "dropout": ["emotionrecognition", "museum"],       # a couple, then stops
+# --- design -------------------------------------------------------------------
+PAIRS = {  # one game per skill per visit, alternating within the pair
+    "emotion": ("emotionrecognition360", "identifyemotions360"),
+    "turntaking": ("playroom360", "football360"),
+    "jointattention": ("museum360", "park360"),
 }
-PROFILE_SESSIONS = {"completer": (3, 5), "partial": (2, 3), "dropout": (1, 2)}
-
-STUDY_START = datetime(2026, 6, 1, 15, 30)
+GAMES = [g for pair in PAIRS.values() for g in pair]
+HEAD_YAW_GAMES = {"museum360", "park360"}
+# 8 weeks x Mon/Wed/Fri = 24 slots
+VISIT_DATES = [date(2026, 6, 1) + timedelta(weeks=w, days=d) for w in range(8) for d in (0, 2, 4)]
+VISITS = {"completer": (20, 24), "partial": (12, 15), "dropout": (5, 5)}
 LEVELS = ["easy", "medium", "hard"]
-QUIZ_CHANCE = {"easy": 0.5, "medium": 1 / 3, "hard": 1 / 3}
-CLIPS_CHANCE = {"easy": 0.5, "medium": 1 / 3, "hard": 0.25}
-CUES = ["verbal", "gesture", "orient"]
-MUSEUM_CUES = [("pulse", "gesture", 3), ("hover", "gesture", 4), ("distal", "gaze", 6)]
+# How the headset is answered, set at intake: code -> (inputMethod, dwellProfile)
+INPUT = {"P-003": ("dwell", "extended"), "P-005": ("dwell", "high-support"),
+         "P-008": ("dwell", "standard")}
 EMOTIONS = ["happy", "sad", "angry", "surprised", "scared", "disgust"]
+EXHIBITS = ["elephant", "lion", "peacock", "boat", "drum"]
 
 
 def clamp(x, lo=0.02, hi=0.99):
     return max(lo, min(hi, x))
 
 
-def head_block(target_bearing):
+def ability_of(iq):
+    return clamp(0.45 + (iq - 60) / 100.0, 0.4, 0.82)
+
+
+def head_block(bearing):
     """A plausible VR head-scan summary for one trial."""
-    travel = round(abs(target_bearing) + random.uniform(10, 60), 1)
     return {
         "headSamples": random.randint(20, 70),
         "headStartYawDeg": round(random.uniform(-15, 15), 1),
-        "headEndYawDeg": round(target_bearing + random.uniform(-6, 6), 1),
-        "headYawTravelDeg": travel,
-        "headYawRangeDeg": round(abs(target_bearing) + random.uniform(5, 25), 1),
+        "headEndYawDeg": round(bearing + random.uniform(-6, 6), 1),
+        "headYawTravelDeg": round(abs(bearing) + random.uniform(10, 60), 1),
+        "headYawRangeDeg": round(abs(bearing) + random.uniform(5, 25), 1),
         "headReversals": random.randint(0, 4),
         "headMaxPitchDeg": round(random.uniform(2, 18), 1),
         "headMinPitchDeg": round(random.uniform(-18, -2), 1),
@@ -88,176 +89,209 @@ class Ev(SimpleNamespace):
     pass
 
 
-def make_events(game, sess_id, student_id, user_id, t0, acc, lat):
-    """Yield realistic events for one game session. `acc` = first-attempt success
-    prob for this session; `lat` = median latency ms. Returns (events, final_score)."""
-    evs = []
-    step = 0
-    vr = game in VR_GAMES
+def make_events(game, level, sess_id, student_id, user_id, code, t0, acc, lat):
+    """Events for one game session, with the payload fields the 360 games record.
+    Returns (events, final_score, first_attempt_accuracy)."""
+    evs, t = [], [0]
+    method, profile = INPUT.get(code, ("controller", None))
 
-    def add(etype, payload, ev_score=None, dt_ms=None):
-        nonlocal step
-        base = {"xrPresenting": vr}
-        base.update(payload)
+    def add(etype, payload=None, ev_score=None, gap=1500):
+        t[0] += gap + random.randint(0, 1200)
+        base = {"xrPresenting": True, "inputMethod": method,
+                "headYawContaminated": game in HEAD_YAW_GAMES,
+                "pageHiddenMs": 0, "pageHideCount": 0, "pageWasHidden": False}
+        if method == "dwell":
+            base.update({"dwellProfile": profile, "dwellConfirmedBy": "child",
+                         "dwellArmCount": random.randint(1, 3),
+                         "dwellConfirmBreaks": random.randint(0, 2),
+                         "dwellDrainedMs": random.randint(0, 400),
+                         "dwellArmToConfirmMs": random.randint(900, 2600),
+                         "dwellArmedNoConfirm": False})
+        base.update(payload or {})
         evs.append(Ev(
             id=uuid.uuid4(), student_id=student_id, user_id=user_id, session_id=sess_id,
-            game_key=game, event_type=etype, step_index=step, score=ev_score,
+            game_key=game, event_type=etype, step_index=len(evs), score=ev_score,
             payload=base, client_timestamp=None,
-            created_at=t0 + timedelta(milliseconds=(dt_ms if dt_ms is not None else step * 4200)),
+            created_at=t0 + timedelta(milliseconds=t[0]),
         ))
-        step += 1
 
-    score = 0
-    n = random.randint(5, 9)
+    def ms(mean, sd=350, floor=500):
+        return max(floor, int(random.gauss(mean, sd)))
 
-    if game in ("emotionrecognition", "emotionrecognition360"):
+    i = LEVELS.index(level)
+    p_ok = clamp(acc - 0.07 * i)
+    score, hits, n = 0, 0, 0
+
+    if game == "emotionrecognition360":
+        boards, n = (2, 3, 3)[i], (6, 8, 10)[i]
         for k in range(n):
-            level = random.choice(LEVELS)
-            correct = random.random() < acc
-            score += 1 if correct else 0
-            bearing = random.choice([-70, -40, 40, 70]) if vr else 0
-            p = {"correct": correct, "answer": random.choice(EMOTIONS),
-                 "picked": random.choice(EMOTIONS), "kind": "whoFeels",
-                 "latencyMs": max(500, int(random.gauss(lat, 350)))}
-            if vr:
-                p.update({"chance": round(QUIZ_CHANCE[level], 4), "hinted": random.random() < 0.25,
-                          "targetBearingDeg": bearing, "boardCount": 2 if level == "easy" else 3,
-                          "latencyFromPromptEndMs": max(250, int(random.gauss(lat - 700, 300)))})
-                p.update(head_block(bearing))
-            else:
-                p["level"] = level
-            add("answer", p, ev_score=score)
+            target, b = random.choice(EMOTIONS), random.choice([-60, -30, 30, 60])
+            add("event_ready", {"target": target, "boardCount": boards, "targetBearingDeg": b})
+            ok = random.random() < p_ok
+            hits += ok
+            score += ok
+            slot = random.randrange(boards)
+            add("answer", {"correct": ok, "target": target, "answer": target,
+                           "picked": target if ok else random.choice([e for e in EMOTIONS if e != target]),
+                           "pickedIndex": slot if ok else (slot + 1) % boards, "answerIndex": slot,
+                           "boardCount": boards, "targetBearingDeg": b, "chance": round(1 / boards, 4),
+                           "latencyMs": ms(lat), "latencyFromPromptEndMs": ms(lat - 700, 300, 250),
+                           "hinted": level != "hard" and random.random() < 0.25,
+                           "mode": "practice", **head_block(b)}, ev_score=score)
+        add("level_result", {"difficulty": level, "correct": hits, "total": n,
+                             "accuracy": round(hits / n, 4), "chance": round(1 / boards, 4), "score": score})
 
-    elif game in ("identifyemotions", "identifyemotions360"):
+    elif game == "identifyemotions360":
+        choices, n = (2, 3, 4)[i], (6, 8, 10)[i]
         for k in range(n):
-            level = random.choice(LEVELS)
-            first_ok = random.random() < acc
-            key = "difficulty" if vr else "level"
-            common = {"clip": f"clip{random.randint(1, 12)}", key: level,
-                      "answer": random.choice(EMOTIONS), "freezeKind": "peak"}
-            if not first_ok:  # a wrong first attempt, then a correct retry
-                add("answer", {**common, "correct": False, "attempt": 1,
-                               "picked": random.choice(EMOTIONS),
-                               "latencyMs": max(500, int(random.gauss(lat, 400)))})
-                add("answer", {**common, "correct": True, "attempt": 2,
-                               "picked": common["answer"],
-                               "latencyMs": max(400, int(random.gauss(lat - 200, 300)))}, ev_score=score)
-            else:
-                score += 1
-                p = {**common, "correct": True, "attempt": 1, "picked": common["answer"],
-                     "latencyMs": max(400, int(random.gauss(lat, 350)))}
-                if vr:
-                    p["latencyFromPromptEndMs"] = max(250, int(random.gauss(lat - 600, 300)))
-                    p.update(head_block(random.choice([-30, 30])))
-                add("answer", p, ev_score=score)
+            ans = random.choice(EMOTIONS)
+            wrong = random.choice([e for e in EMOTIONS if e != ans])
+            base = {"clip": f"clip{random.randint(1, 12)}", "difficulty": level,
+                    "answer": ans, "freezeKind": "peak"}
+            ok = random.random() < p_ok
+            if not ok:
+                add("answer", {**base, "correct": False, "picked": wrong, "attempt": 1,
+                               "latencyMs": ms(lat), "latencyFromPromptEndMs": ms(lat - 600, 300, 250),
+                               **head_block(random.choice([-30, 30]))}, gap=4000)
+            hits += ok
+            score += 10 if ok else 5
+            add("answer", {**base, "correct": True, "picked": ans, "attempt": 1 if ok else 2,
+                           "score": score, "latencyMs": ms(lat), "latencyFromPromptEndMs": ms(lat - 600, 300, 250),
+                           **head_block(random.choice([-30, 30]))}, ev_score=score, gap=4000)
+        add("level_result", {"difficulty": level, "firstTryCorrect": hits, "total": n,
+                             "accuracy": round(hits / n, 4), "chance": round(1 / choices, 4), "score": score})
 
-    elif game in ("blocks", "playroom360"):
-        for k in range(n):
-            if random.random() < acc:  # placed on their turn
-                score += 1
-                p = {"round": k // 3 + 1, "slot": k % 3, "method": "tap" if vr else "button"}
-                if vr:
-                    p.update(head_block(random.choice([-25, 0, 25])))
-                add("place_block", p, ev_score=score)
-            else:  # jumped in out of turn
-                add("impatient_tap", {"round": k // 3 + 1, "during": "peer-turn", "source": "tap"})
-
-    elif game in ("rollback", "football360"):
-        for k in range(n):
-            cue = random.choice(CUES)
-            if random.random() < 0.12:
-                add("premature_roll", {"picked": f"p{random.randint(1,3)}", "cue": cue})
-            first = random.random() < acc
-            score += 1 if first else 0
-            p = {"correct": True, "target": "p2", "picked": "p2", "cue": cue,
-                 "firstAttempt": first, "latencyMs": max(500, int(random.gauss(lat, 400)))}
-            if vr:
-                b = random.choice([-80, -50, 50, 80])
-                p.update({"targetBearingDeg": b, "latencyFromPromptEndMs": max(250, int(random.gauss(lat - 700, 300)))})
-                p.update(head_block(b))
-            add("roll_return", p, ev_score=score)
-
-    elif game in ("museum", "museum360"):
-        for k in range(n):
-            cue, cuekind, vis = random.choice(MUSEUM_CUES)
-            add("cue_ready", {"target": f"ex{random.randint(1,vis)}", "cue": cue, "cueKind": cuekind})
-            first = random.random() < acc
-            if not first:  # a wrong tap, then the correct one
-                add("answer", {"correct": False, "target": "ex1", "picked": "ex2", "cue": cue,
-                               "cueKind": cuekind, "visibleCount": vis,
-                               "latencyMs": max(600, int(random.gauss(lat, 400))), "errorType": "adjacent"})
-            score += 1 if first else 0
-            p = {"correct": True, "target": "ex1", "picked": "ex1", "cue": cue, "cueKind": cuekind,
-                 "visibleCount": vis, "firstAttempt": first,
-                 "latencyMs": max(500, int(random.gauss(lat, 400))), "found": k + 1}
-            if game == "museum360":
+    elif game == "playroom360":
+        rounds = (5, 7, 10)[i]
+        slips = 0
+        for k in range(rounds):
+            if random.random() > p_ok:
+                slips += 1
+                add("impatient_tap", {"round": k + 1, "activePlayer": "peer1", "source": "tap"})
+            score += 1
+            add("place_block", {"round": k + 1, "slot": 0, "method": "tap",
+                                **head_block(random.choice([-25, 0, 25]))}, ev_score=score)
+            if k < rounds - 1:
                 b = random.choice([-60, -30, 30, 60])
-                p["targetBearingDeg"] = b
-                p.update(head_block(b))
-            add("answer", p, ev_score=score)
+                add("hand_off", {"round": k + 1, "to": "peer1", "targetBearingDeg": b, **head_block(b)})
+        n = rounds
+        hits = max(0, rounds - slips)
 
-    elif game in ("discovery", "park360"):
+    elif game == "football360":
+        partners, n, cue = (1, 2, 3)[i], (5, 7, 10)[i], ("verbal", "gesture", "orient")[i]
+        for k in range(n):
+            to = f"p{random.randint(1, partners)}"
+            b = random.choice([-80, -50, 50, 80])
+            add("cue_ready", {"rally": k + 1, "to": to, "cue": cue, "initiate": True, "targetBearingDeg": b})
+            base = {"rally": k + 1, "cue": cue, "initiate": True}
+            if random.random() < 0.12:
+                add("premature_roll", {**base, "picked": to, "during": "incoming"})
+            ok = random.random() < p_ok
+            if not ok and partners > 1:
+                add("roll_return", {**base, "correct": False, "result": "wrong-partner", "target": to,
+                                    "picked": "p0", "latencyMs": ms(lat),
+                                    "latencyFromPromptEndMs": ms(lat - 700, 300, 250), **head_block(b)})
+            hits += ok
+            score += 1
+            add("roll_return", {**base, "correct": True, "target": to, "picked": to, "firstAttempt": ok,
+                                "latencyMs": ms(lat), "latencyFromPromptEndMs": ms(lat - 700, 300, 250),
+                                "targetBearingDeg": b, **head_block(b)}, ev_score=score)
+
+    elif game == "museum360":
+        visible, n = (3, 4, 5)[i], (5, 7, 10)[i]
+        for k in range(n):
+            target = random.choice(EXHIBITS[:visible])
+            other = random.choice([e for e in EXHIBITS[:visible] if e != target])
+            kind = "gaze" if k and random.random() < (0.3, 0.4, 0.5)[i] else "gesture"
+            cue = ("pulse", "hover", "distal")[i]
+            b = random.choice([-45, -20, 20, 45])
+            base = {"target": target, "cue": cue, "cueKind": kind, "targetBearingDeg": b}
+            add("cue_ready", base)
+            ok = random.random() < p_ok
+            if not ok:
+                add("answer", {**base, "correct": False, "picked": other, "visibleCount": visible,
+                               "latencyMs": ms(lat, 400, 600), "errorType": "adjacent", **head_block(b)})
+            hits += ok
+            score += 10 if ok else 5
+            add("answer", {**base, "correct": True, "picked": target, "visibleCount": visible,
+                           "firstAttempt": ok, "latencyMs": ms(lat, 400), "points": 10 if ok else 5,
+                           "score": score, "found": k + 1, **head_block(b)}, ev_score=score)
+
+    elif game == "park360":
+        saliency, nudge_after, n = ("big", "medium", "subtle")[i], (4000, 8000, None)[i], (5, 6, 8)[i]
         for k in range(n):
             disc = random.choice(["butterfly", "rainbow", "puppy", "kite"])
-            add("event_ready", {"discovery": disc, "saliency": random.choice(["big", "subtle"])})
-            spontaneous = random.random() < acc
-            if not spontaneous:
-                add("nudge", {"kind": "share", "count": 1})
-            score += 1 if spontaneous else 0
-            p = {"correct": spontaneous, "spontaneous": spontaneous,
-                 "nudges": 0 if spontaneous else random.randint(1, 2),
-                 "latencyMs": max(800, int(random.gauss(lat + 400, 600))), "discovery": disc}
-            if game == "park360":
-                b = random.choice([-45, 0, 45])
-                p["targetBearingDeg"] = b
-                p.update(head_block(b))
-            add("share", p, ev_score=score)
+            b = random.choice([-54, -41, -28, 28, 41, 54])
+            base = {"discovery": disc, "spot": f"s{b}", "targetBearingDeg": b}
+            add("event_ready", {**base, "saliency": saliency, "nudgeAfterMs": nudge_after})
+            ok = random.random() < p_ok
+            hits += ok
+            nudges = 0
+            if not ok and nudge_after:
+                nudges = random.randint(1, 2)
+                for c in range(nudges):
+                    add("nudge", {"kind": "share", "count": c + 1}, gap=nudge_after)
+            elif not ok:
+                add("no_share", {**base, "timedOutAfterMs": 20000, "foundOnly": False,
+                                 "calledOnly": False, **head_block(b)}, gap=20000)
+            wait = ms(lat + 400, 600, 800)
+            add("find", {"discovery": disc, "latencyMs": wait - 300, "order": "find-first"})
+            score += 10 if ok else 5
+            add("share", {**base, "correct": nudges == 0, "spontaneous": nudges == 0, "nudges": nudges,
+                          "latencyMs": wait, "order": "find-first", **head_block(b)}, ev_score=score)
 
-    add("game_over", {}, ev_score=score, dt_ms=step * 4200 + 1500)
-    return evs, score
+    add("game_over", {}, ev_score=score)
+    return evs, score, hits / n
 
 
 # --- build the study ----------------------------------------------------------
-all_events = []          # flat list of Ev
-sessions = []            # SimpleNamespace(student_id, game_key, started_at, ended_at)
-events_by_student = {}   # student_id -> list[Ev]
-roster = []              # participant dicts
+all_events, sessions, visits, events_by_student, roster = [], [], [], {}, []
+trainer_id = uuid.uuid4()
 
 for code, gender, dob, level, iq, profile in PARTICIPANTS:
     sid = uuid.uuid4()
-    uid = uuid.uuid4()
     roster.append(dict(code=code, sid=sid, gender=gender, dob=dob, level=level,
                        iq=iq, profile=profile))
     events_by_student[sid] = []
+    ability = ability_of(iq)
+    k = random.randint(*VISITS[profile])
+    dates = VISIT_DATES[:k] if profile == "dropout" else sorted(random.sample(VISIT_DATES, k))
+    tier = {g: 0 for g in GAMES}
+    played = {g: 0 for g in GAMES}
 
-    # latent ability scales with IQ; social-emotional baseline 0.45–0.8
-    ability = clamp(0.45 + (iq - 60) / 100.0, 0.4, 0.82)
-    games = list(PROFILE_GAMES[profile])
-    smin, smax = PROFILE_SESSIONS[profile]
-
-    # schedule: each game gets a few sessions; spread play across calendar days
-    day_cursor = 0
-    for game in games:
-        n_sess = random.randint(smin, smax)
-        for si in range(n_sess):
-            # learning: accuracy rises across a game's sessions; latency falls
-            acc = clamp(ability + 0.05 * si + random.uniform(-0.06, 0.06))
-            lat = int(max(700, random.gauss(2600 - 180 * si - (iq - 85) * 6, 250)))
-            day_cursor += random.choice([0, 1, 2, 2, 3])  # sometimes same day, else gap
-            start = STUDY_START + timedelta(days=day_cursor, minutes=random.randint(0, 240))
-            sess_id = f"{code}-{game[:5]}-{si+1}"
-            evs, final = make_events(game, sess_id, sid, uid, start, acc, lat)
+    for vi, day in enumerate(dates):
+        stopped = vi < 4 and random.random() < (0.3 if level == "Level 3" else 0.05)
+        todays = [pair[vi % 2] for pair in PAIRS.values()]
+        if stopped:
+            todays = todays[:1]
+        start = datetime(day.year, day.month, day.day, 10, 0) + timedelta(minutes=random.randint(0, 180))
+        clock = start
+        for game in todays:
+            n = played[game]
+            acc = clamp(ability - 0.08 + 0.028 * n + random.uniform(-0.08, 0.08))
+            lat = int(max(900, random.gauss(2800 - 80 * n - (iq - 85) * 6, 250)))
+            lv = LEVELS[tier[game]]
+            sess_id = f"{code}-{game}-{n + 1:02d}"
+            evs, final, got = make_events(game, lv, sess_id, sid, trainer_id, code, clock, acc, lat)
+            end = evs[-1].created_at + timedelta(seconds=random.randint(20, 60))
             all_events.extend(evs)
             events_by_student[sid].extend(evs)
             sessions.append(SimpleNamespace(
-                session_id=sess_id, student_id=sid, user_id=uid, game_key=game,
-                started_at=start,
-                ended_at=start + timedelta(minutes=random.randint(4, 12)),
-                final_score=final, n_events=len(evs),
+                session_id=sess_id, student_id=sid, user_id=trainer_id, game_key=game,
+                started_at=clock, ended_at=end, final_score=final, n_events=len(evs),
+                level=lv, accuracy=got,
             ))
+            played[game] += 1
+            if got >= 0.8 and tier[game] < 2:
+                tier[game] += 1
+            clock = end + timedelta(seconds=random.randint(60, 180))
+        visits.append(SimpleNamespace(
+            code=code, sid=sid, day=day, index=vi + 1, games=todays, stopped=stopped,
+            minutes=max(1, round((clock - start).total_seconds() / 60)), recorded=clock,
+        ))
 
 # --- sheet: participants ------------------------------------------------------
-today = date(2026, 7, 18)
+today = date(2026, 8, 1)
 participants_rows = [[
     r["code"], str(r["sid"]), r["gender"], age_years(r["dob"], today),
     age_band(r["dob"], today), r["dob"].isoformat(), r["level"], r["iq"],
@@ -302,7 +336,8 @@ TRIAL_COLS = ["participant_code", "student_id", "gender", "age_years", "age_band
               "session_id", "trial_in_game", "trial_in_session", "first_attempt_correct",
               "chance", "level", "latency_ms", "latency_from_prompt_end_ms", "hinted", "construct",
               "cue", "visible_count", "head_yaw_travel_deg", "head_yaw_range_deg",
-              "head_reversals", "head_to_target_ms", "timestamp"]
+              "head_reversals", "head_to_target_ms", "dwell_profile", "dwell_confirmed_by",
+              "dwell_arm_to_confirm_ms", "dwell_confirm_breaks", "timestamp"]
 trial_rows = []
 for r in roster:
     demo = [r["code"], str(r["sid"]), r["gender"], age_years(r["dob"], today),
@@ -320,6 +355,9 @@ for r in roster:
             "" if tr.head_yaw_range_deg is None else tr.head_yaw_range_deg,
             "" if tr.head_reversals is None else tr.head_reversals,
             "" if tr.head_to_target_ms is None else tr.head_to_target_ms,
+            tr.dwell_profile, tr.dwell_confirmed_by,
+            "" if tr.dwell_arm_to_confirm_ms is None else tr.dwell_arm_to_confirm_ms,
+            "" if tr.dwell_confirm_breaks is None else tr.dwell_confirm_breaks,
             tr.ts.isoformat(),
         ])
 
@@ -372,8 +410,7 @@ for s in sorted(sessions, key=lambda s: (code_by_sid[s.student_id], s.started_at
 # games. easy is always attempted; medium/hard unlock only once the prior level
 # is passed (best_accuracy ≥ 70%), mirroring the server's unlock rule. mastered
 # is best_accuracy ≥ 80%. Booleans export as 1/0.
-LEVEL_BASED_GAMES = ["emotionrecognition", "emotionrecognition360", "identifyemotions",
-                     "identifyemotions360"]
+LEVEL_BASED_GAMES = GAMES
 LEVEL_PROGRESS_COLS = ["participant_code", "student_id", "user_id", "game_key", "level",
                        "attempts", "best_score", "best_accuracy", "unlocked", "passed",
                        "mastered", "created_at", "updated_at", "gender", "date_of_birth",
@@ -386,174 +423,270 @@ for s in sessions:
 level_progress_rows = []
 for r in roster:
     sid, code = r["sid"], r["code"]
-    ability = clamp(0.45 + (r["iq"] - 60) / 100.0, 0.4, 0.82)
-    played = [g for g in LEVEL_BASED_GAMES if (sid, g) in sess_by_sid_game]
-    for game in played:
-        gsess = sorted(sess_by_sid_game[(sid, game)], key=lambda s: s.started_at)
-        uid = gsess[0].user_id
-        created = gsess[0].started_at
-        updated = max(s.ended_at or s.started_at for s in gsess)
-        prior_passed = True  # easy is always reachable
-        for li, level in enumerate(LEVELS):
-            if not prior_passed:
-                break  # locked levels have no row (never unlocked)
-            # accuracy dips at harder levels; best_accuracy is the child's best of a few tries
-            acc = clamp(ability - 0.12 * li + random.uniform(0.0, 0.12), 0.2, 0.99)
-            best_score = round(acc * 10)
-            best_acc = round(best_score / 10, 4)
-            passed = best_acc >= 0.7
+    for game in LEVEL_BASED_GAMES:
+        gsess = sorted(sess_by_sid_game.get((sid, game), []), key=lambda s: s.started_at)
+        for level in LEVELS:
+            at = [s for s in gsess if s.level == level]
+            if not at:
+                continue
+            best = max(at, key=lambda s: s.accuracy)
             level_progress_rows.append([
-                code, str(sid), str(uid), game, level,
-                random.randint(1, 4), best_score, best_acc,
-                1, int(passed), int(best_acc >= 0.8),
-                created.isoformat(), updated.isoformat(),
+                code, str(sid), str(at[0].user_id), game, level, len(at),
+                best.final_score, round(best.accuracy, 4), 1,
+                int(best.accuracy >= 0.7), int(best.accuracy >= 0.8),
+                at[0].started_at.isoformat(), at[-1].ended_at.isoformat(),
                 r["gender"], r["dob"].isoformat(), r["level"], r["iq"],
             ])
-            prior_passed = passed
 
-# --- sheet: battery (blinded pre/post outcomes) -------------------------------
-BATTERY_COLS = ["participant_code", "timepoint", "instrument", "form", "raw_score",
-                "n_options", "max_score", "rater_id", "is_double_coded", "assessed_on", "notes"]
-# (instrument, max, n_options, gains for a completer, control?)
-INSTRUMENTS = [
-    # Near-transfer battery — the primary outcome.
-    ("EIT", 30, 3, 7, False),     # emotion identification, forced choice
-    ("TOP", 21, None, 5, False),  # turn-taking observation
-    ("JAP", 16, None, 4, False),  # joint attention probe
-    # ASSP — far transfer, secondary. Informant-rated, 49 items scored 1-4 ->
-    # total 49-196; subscale ranges are placeholders until the item counts are
-    # transcribed from the manual. Gains are deliberately smaller than the
-    # battery's: an informant rating moves slowly over 8 weeks.
-    ("ASSP_TOTAL", 196, None, 6, False),
-    ("ASSP_SR", 92, None, 3, False),   # Social Reciprocity
-    ("ASSP_SPA", 60, None, 2, False),  # Social Participation-Avoidance
-    ("ASSP_DSB", 44, None, 1, False),  # Detrimental Social Behaviours (reverse-scored)
-    # Discriminant control — should NOT improve.
-    ("NCT", 12, 4, 0, True),
-    ("SOUNDLOC", 2, None, 0, True),
+# --- sheet: session_ux (matches /export/session_ux.csv) -----------------------
+UX_COLS = ["participant_code", "student_id", "visit_date", "visit_index", "session_ordinal",
+           "rater_id", "is_second_rating", "games_played", "minutes", "child_fun",
+           "child_feeling", "child_play_again", "play_again_num", "rated_engagement",
+           "rated_independence", "rated_comfort", "rated_enjoyment", "rated_willingness",
+           "stopped_early", "stop_reason", "went_well", "was_difficult", "different_from_last",
+           "recorded_at", "updated_at", "gender", "date_of_birth", "autism_level", "iq_score"]
+WELL = ["Stayed with the task until the end", "Smiled and pointed at the screen",
+        "Waited for the turn without a reminder", "Put the headset on without help", ""]
+HARD = ["Headset strap needed adjusting", "Looked away during the instructions",
+        "Wanted to skip the waiting", "Needed the prompt repeated", ""]
+DIFF = ["More relaxed than last time", "Asked for the football game", "Tired today",
+        "Needed fewer prompts", "No clear difference"]
+
+
+def rating(base):
+    return int(max(1, min(5, round(random.gauss(base, 0.6)))))
+
+
+ux_rows = []
+for v in visits:
+    r = demo_by_sid[v.sid]
+    grow = min(v.index, 16) / 16  # ratings settle and rise over the first weeks
+    low = {"Level 1": 0.0, "Level 2": 0.3, "Level 3": 0.8}[r["level"]]
+    again = "no" if v.stopped else random.choices(["yes", "maybe", "no"], [8, 2, 0.4])[0]
+    rated = [rating(3.2 + 1.2 * grow - low),   # engagement
+             rating(2.6 + 1.6 * grow - low),   # independence
+             rating(3.4 + 1.1 * grow - low),   # comfort
+             rating(3.7 + 0.6 * grow - low),   # enjoyment
+             rating(3.6 + 0.8 * grow - low)]   # willingness
+    if v.stopped:
+        rated = [min(x, 2) for x in rated]
+    child = [None, None] if v.stopped else [rating(4.4 - low / 2), rating(3.6 + 0.8 * grow - low / 2)]
+    notes = [random.choice(WELL), random.choice(HARD), "" if v.index == 1 else random.choice(DIFF)]
+
+    def ux_row(rater, second, ch, play, rt, txt):
+        stamp = v.recorded.isoformat()
+        return [v.code, str(v.sid), v.day.isoformat(), v.index, 1, rater, second, " ".join(v.games),
+                v.minutes, ch[0] or "", ch[1] or "", play,
+                {"no": 0, "maybe": 1, "yes": 2}.get(play, ""), *rt, int(v.stopped),
+                "Child asked to remove the headset" if v.stopped else "", *txt, stamp, stamp,
+                r["gender"], r["dob"].isoformat(), r["level"], r["iq"]]
+
+    ux_rows.append(ux_row("", 0, child, again, rated, notes))
+    if v.index % 4 == 0:  # independent second rating of Part B only
+        second = [max(1, min(5, x + random.choice([0, 0, 0, -1, 1]))) for x in rated]
+        ux_rows.append(ux_row("R2", 1, [None, None], "", second, ["", "", ""]))
+
+# --- sheet: atec (parent report, T0 / T1) -------------------------------------
+# Stored values are SCORED points (higher = more difficulty), standard ATEC key:
+#   I and III: Not true=2, Somewhat=1, Very true=0
+#   II:        Not descriptive=0, Somewhat=1, Very=2
+#   IV:        Not a problem=0, Minor=1, Moderate=2, Serious=3
+ATEC = [  # (prefix, label, max points per item, mean change T0->T1 per item, items)
+    ("slc", "Speech/Language/Communication", 2, -0.07, [
+        "Knows own name", "Responds to 'No' or 'Stop'", "Can follow some commands",
+        "Can use one word at a time", "Can use 2 words at a time", "Can use 3 words at a time",
+        "Knows 10 or more words", "Can use sentences with 4+ words", "Explains what he/she wants",
+        "Asks meaningful questions", "Speech is meaningful/relevant", "Uses successive sentences",
+        "Carries on good conversation", "Normal ability for age"]),
+    ("soc", "Sociability", 2, -0.22, [
+        "Seems to be in a shell", "Ignores other people", "Pays little attention when addressed",
+        "Uncooperative and resistant", "No eye contact", "Prefers to be left alone",
+        "Shows no affection", "Fails to greet parents", "Avoids contact with others",
+        "Does not imitate", "Dislikes being held/cuddled", "Does not share or show",
+        "Does not wave 'bye bye'", "Disagreeable/not compliant", "Temper tantrums",
+        "Lacks friends/companions", "Rarely smiles", "Insensitive to other's feelings",
+        "Indifferent to being liked", "Indifferent if parent(s) leave"]),
+    ("sca", "Sensory/Cognitive Awareness", 2, -0.15, [
+        "Responds to own name", "Responds to praise", "Looks at people and animals",
+        "Looks at pictures/TV", "Does drawing, coloring, art", "Plays with toys appropriately",
+        "Appropriate facial expression", "Understands stories on TV", "Understands explanations",
+        "Aware of environment", "Aware of danger", "Shows imagination", "Initiates activities",
+        "Dresses self", "Curious, interested", "Venturesome - explores",
+        "\"Tuned in\" - not spacey", "Looks where others look"]),
+    ("hpb", "Health/Physical/Behavior", 3, -0.04, [
+        "Bed-wetting", "Wets pants/diapers", "Soils pants/diapers", "Diarrhea", "Constipation",
+        "Sleep problems", "Eats too much/too little", "Extremely limited diet", "Hyperactive",
+        "Lethargic", "Hits or injures self", "Hits or injures others", "Destructive",
+        "Sound-sensitive", "Anxious/fearful", "Unhappy/crying", "Seizures", "Obsessive speech",
+        "Rigid routines", "Shouts or screams", "Demands sameness", "Often agitated",
+        "Not sensitive to pain", "Fixated on objects/topics", "Repetitive movements"]),
 ]
-PRE_DAY = date(2026, 5, 28)
-POST_DAY = date(2026, 7, 15)
-battery_rows = []
-for r in roster:
-    ability = clamp(0.45 + (r["iq"] - 60) / 100.0, 0.4, 0.82)
-    has_post = r["profile"] != "dropout"  # dropouts miss the post battery
-    for inst, maxv, nopt, gain, control in INSTRUMENTS:
-        if inst.startswith("ASSP"):
-            # A rating scale has no parallel forms: one fixed translated form.
-            form_pre = form_post = "SINGLE"
-            # ASSP items score 1-4, so the floor is one point per item, not zero.
-            floor = maxv // 4
-            pre = int(round(floor + (maxv - floor) * clamp(ability - 0.1, 0.3, 0.85)))
-        else:
-            # The NCT keeps its two photo sets, alternated pre -> post.
-            form_pre, form_post = ("A", "B") if r["iq"] % 2 == 0 else ("B", "A")
-            pre = int(round(maxv * clamp(ability - 0.1, 0.3, 0.85)))
-        battery_rows.append([r["code"], "pre", inst, form_pre, pre, nopt or "",
-                             maxv or "", "R1", "false", PRE_DAY.isoformat(), ""])
-        if has_post:
-            noise = random.randint(-1, 1)
-            post = pre + (0 if control else gain) + noise
-            if maxv:
-                post = min(maxv, max(0, post))
-            battery_rows.append([r["code"], "post", inst, form_post, post, nopt or "",
-                                 maxv or "", "R1", "false", POST_DAY.isoformat(), ""])
-    # Two different double-rating designs, one per measurement layer:
-    # a second blinded VIDEO CODER on the battery (Cohen's kappa), and a second
-    # independent INFORMANT on the ASSP (ICC). Both land in the same columns.
-    if r["profile"] == "completer":
-        eit = next(b for b in battery_rows
-                   if b[0] == r["code"] and b[1] == "pre" and b[2] == "EIT")
-        battery_rows.append([r["code"], "pre", "EIT", eit[3],
-                             eit[4] + random.choice([-1, 0, 1]), 3, 30,
-                             "R2", "true", PRE_DAY.isoformat(), "second blinded coder"])
-        assp = next(b for b in battery_rows
-                    if b[0] == r["code"] and b[1] == "pre" and b[2] == "ASSP_TOTAL")
-        battery_rows.append([r["code"], "pre", "ASSP_TOTAL", assp[3],
-                             assp[4] + random.choice([-4, -2, 0, 2, 4]), "", 196,
-                             "R2", "true", PRE_DAY.isoformat(), "second independent informant"])
+assert [len(a[4]) for a in ATEC] == [14, 20, 18, 25]
 
-# --- sheet: summary (ONE row per participant — analysis-ready wide format) ----
-# In-game skill scores (via the real score_participant) + dose totals + outcome
-# pre/post/gain, all on one row: the classic between-subjects SPSS layout.
+# --- sheet: vrpgs (parent report, T0 / T1) ------------------------------------
+VRPGS = [  # (column, domain key, behaviour)
+    ("E1", "emotion", "Says/shows that someone at home is happy or sad"),
+    ("E2", "emotion", "Picks out who is upset when several people are together"),
+    ("E3", "emotion", "Notices you are getting irritated before you say anything"),
+    ("E4", "emotion", "Changes what they are doing when someone's face changes"),
+    ("E5", "emotion", "Explains why someone feels the way they do"),
+    ("E6", "emotion", "Notices when someone is pleased about something"),
+    ("T1", "turntaking", "Waits without grabbing while others take their turn"),
+    ("T2", "turntaking", "Takes their turn at the right moment without being told"),
+    ("T3", "turntaking", "Carries on without getting upset when the order changes"),
+    ("T4", "turntaking", "Passes things on to the next person"),
+    ("T5", "turntaking", "Starts a game or an exchange themselves"),
+    ("T6", "turntaking", "Keeps a back-and-forth going for several turns"),
+    ("J1", "jointattention", "Looks where you point, without being told what to look at"),
+    ("J2", "jointattention", "Looks where you are looking, with no pointing and no words"),
+    ("J3", "jointattention", "Brings you to see something, or shows you, unprompted"),
+    ("J4", "jointattention", "Shows you ordinary, everyday things"),
+    ("J5", "jointattention", "Looks back at your face after showing you something"),
+    ("J6", "jointattention", "Points at something just to share it"),
+    ("J7", "jointattention", "Hands the thing to the person asking, not whoever is nearest"),
+    ("G1", "generalisation", "Does these with people outside the immediate family"),
+    ("G2", "generalisation", "Does these in places away from home"),
+    ("G3", "generalisation", "Does these without being reminded first"),
+]
+DOMAINS = ["emotion", "turntaking", "jointattention", "generalisation"]
+T_DATE = {"T0": date(2026, 5, 28), "T1": date(2026, 7, 28)}
+
+ADMIN_COLS = ["participant_code", "timepoint", "assessed_on", "respondent"]
+ATEC_COLS = ADMIN_COLS + [f"atec_{p}_{n:02d}" for p, _, _, _, items in ATEC
+                          for n in range(1, len(items) + 1)]
+ATEC_COLS += [f"atec_{a[0]}_total" for a in ATEC] + ["atec_total"]
+VRPGS_COLS = ADMIN_COLS + ["observation_from", "observation_to", "same_respondent_as_t0",
+                           "language", "second_informant"] + [i[0] for i in VRPGS]
+for d in DOMAINS:
+    VRPGS_COLS += [f"vrpgs_{d}_mean", f"vrpgs_{d}_n_scored"]
+
+atec_rows, vrpgs_rows, scores = [], [], {}
+for r in roster:
+    severity = 1 - ability_of(r["iq"])  # more difficulty at lower ability
+    respondent = random.choices(["Mother", "Father"], [4, 1])[0]
+    base_atec = {p: [max(0.0, min(m, random.gauss(severity * m * (0.5 if p == "hpb" else 1.2), m * 0.3)))
+                     for _ in items] for p, _, m, _, items in ATEC}
+    base_pgs = {i[0]: max(0.0, min(4.0, random.gauss(0.6 + 2.6 * ability_of(r["iq"]) - 0.6, 0.7)))
+                for i in VRPGS}
+    for tp in ["T0"] + ([] if r["profile"] == "dropout" else ["T1"]):
+        dose = 0 if tp == "T0" else (0.6 if r["profile"] == "partial" else 1.0)
+        day = T_DATE[tp]
+        rec = scores.setdefault((r["code"], tp), {})
+        cells, totals = [], []
+        for p, _, m, change, items in ATEC:
+            vals = [int(max(0, min(m, round(x + change * dose + random.gauss(0, 0.2)))))
+                    for x in base_atec[p]]
+            cells += vals
+            totals.append(sum(vals))
+            rec[f"atec_{p}_total"] = sum(vals)
+        rec["atec_total"] = sum(totals)
+        atec_rows.append([r["code"], tp, day.isoformat(), respondent, *cells, *totals, sum(totals)])
+
+        answers = {}
+        for item, dom, _ in VRPGS:
+            gain = (0.35 if dom == "generalisation" else 0.6) * dose
+            answers[item] = ("NO" if random.random() < 0.04 else
+                             int(max(0, min(4, round(base_pgs[item] + gain + random.gauss(0, 0.35))))))
+        means = []
+        for d in DOMAINS:
+            got = [answers[i] for i, dom, _ in VRPGS if dom == d and answers[i] != "NO"]
+            mean = round(sum(got) / len(got), 2) if got else ""
+            rec[f"vrpgs_{d}_mean"] = mean
+            means += [mean, len(got)]
+        vrpgs_rows.append([r["code"], tp, day.isoformat(), respondent,
+                           (day - timedelta(days=14)).isoformat(), day.isoformat(),
+                           "" if tp == "T0" else "Yes", "Malayalam", "No",
+                           *[answers[i[0]] for i in VRPGS], *means])
+
+# --- sheet: summary (ONE row per participant) ---------------------------------
 SKILL_ORDER = ["emotion", "turntaking", "jointattention"]
-INSTR_ORDER = ["EIT", "TOP", "JAP", "ASSP_TOTAL", "ASSP_SR", "ASSP_SPA", "ASSP_DSB",
-               "NCT", "SOUNDLOC"]
+UX_ITEMS = ["child_fun", "child_feeling", "play_again_num", "rated_engagement",
+            "rated_independence", "rated_comfort", "rated_enjoyment", "rated_willingness"]
+OUTCOMES = [f"atec_{a[0]}_total" for a in ATEC] + ["atec_total"]
+OUTCOMES += [f"vrpgs_{d}_mean" for d in DOMAINS]  # VR-PGS has no global score, by design
+
+SUMMARY_COLS = ["participant_code", "student_id", "gender", "age_years", "age_band",
+                "autism_level", "iq_score", "iq_band", "profile_note"]
+for sk in SKILL_ORDER:
+    SUMMARY_COLS += [f"{sk}_game_first", f"{sk}_game_last", f"{sk}_game_delta"]
+SUMMARY_COLS += ["n_visits", "n_visits_stopped_early", "total_sessions", "total_scored_trials",
+                 "total_minutes", "n_games_played", "has_t1"]
+SUMMARY_COLS += [f"ux_{i}_mean" for i in UX_ITEMS]
+for o in OUTCOMES:
+    stem = o.replace("_total", "").replace("_mean", "") if o != "atec_total" else "atec_total"
+    SUMMARY_COLS += [f"{stem}_t0", f"{stem}_t1", f"{stem}_change"]
 
 
 def mean_nn(vals):
-    vals = [v for v in vals if v is not None]
-    return round(sum(vals) / len(vals), 1) if vals else ""
+    vals = [v for v in vals if v not in (None, "")]
+    return round(sum(vals) / len(vals), 2) if vals else ""
 
-
-# battery lookup, primary rater only (R2 double-codings excluded here)
-batt_lookup = {}
-for row in battery_rows:
-    code, tp, inst, form, raw, nopt, maxv, rater, dbl, adate, notes = row
-    if rater != "R1":
-        continue
-    batt_lookup.setdefault(code, {}).setdefault(inst, {})[tp] = raw
-
-SUMMARY_COLS = ["participant_code", "student_id", "gender", "age_years", "age_band",
-                "autism_level", "iq_score", "iq_band", "profile_note",
-                "composite_score", "composite_delta"]
-for sk in SKILL_ORDER:
-    SUMMARY_COLS += [f"{sk}_pre", f"{sk}_post", f"{sk}_delta"]  # in-game, 0-100 chance-corrected
-SUMMARY_COLS += ["total_sessions", "total_scored_trials", "total_minutes", "active_days",
-                 "n_games_played", "n_skills_covered", "has_post_battery"]
-for inst in INSTR_ORDER:
-    i = inst.lower()
-    SUMMARY_COLS += [f"{i}_pre", f"{i}_post", f"{i}_gain"]  # blinded outcome battery
 
 summary_rows = []
 for r in roster:
     sid, code = r["sid"], r["code"]
     ps = scoring.score_participant(events_by_student[sid])
     skill_by = {s.skill: s for s in ps.skills}
-
     my_sessions = [s for s in sessions if s.student_id == sid]
-    total_minutes = round(sum((s.ended_at - s.started_at).total_seconds()
-                              for s in my_sessions) / 60.0, 1) if my_sessions else 0.0
-    starts = sorted(s.started_at for s in my_sessions)
-    active_days = (starts[-1].date() - starts[0].date()).days if len(starts) >= 2 else 0
-    trecs = scoring.student_trial_records(events_by_student[sid])
-    has_post = 1 if any(batt_lookup.get(code, {}).get(i, {}).get("post") is not None
-                        for i in INSTR_ORDER) else 0
-
+    my_visits = [v for v in visits if v.sid == sid]
     row = [code, str(sid), r["gender"], age_years(r["dob"], today), age_band(r["dob"], today),
-           r["level"], r["iq"], iq_band(r["iq"]), r["profile"],
-           "" if ps.composite is None else ps.composite,
-           "" if ps.composite_delta is None else ps.composite_delta]
+           r["level"], r["iq"], iq_band(r["iq"]), r["profile"]]
     for sk in SKILL_ORDER:
         s = skill_by.get(sk)
-        if s and s.score is not None:
-            scored = [g for g in s.games if g.score is not None]
-            row += [mean_nn([g.baseline_score for g in scored]),
-                    mean_nn([g.latest_score for g in scored]),
-                    "" if s.delta is None else s.delta]
-        else:
-            row += ["", "", ""]  # skill never played (real missingness)
-    row += [len(my_sessions), len(trecs), total_minutes, active_days,
-            len({s.game_key for s in my_sessions}), len({t.skill for t in trecs}), has_post]
-    for inst in INSTR_ORDER:
-        pre = batt_lookup.get(code, {}).get(inst, {}).get("pre", "")
-        post = batt_lookup.get(code, {}).get(inst, {}).get("post", "")
-        gain = (int(post) - int(pre)) if (pre != "" and post != "") else ""
-        row += [pre, post, gain]
+        scored = [g for g in s.games if g.score is not None]
+        row += [mean_nn([g.baseline_score for g in scored]),
+                mean_nn([g.latest_score for g in scored]),
+                "" if s.delta is None else s.delta]
+    row += [len(my_visits), sum(v.stopped for v in my_visits), len(my_sessions),
+            len(scoring.student_trial_records(events_by_student[sid])),
+            round(sum((s.ended_at - s.started_at).total_seconds() for s in my_sessions) / 60, 1),
+            len({s.game_key for s in my_sessions}), int((code, "T1") in scores)]
+    mine = [dict(zip(UX_COLS, u)) for u in ux_rows if u[0] == code and u[6] == 0]
+    row += [mean_nn([u[i] for u in mine]) for i in UX_ITEMS]
+    for o in OUTCOMES:
+        t0 = scores.get((code, "T0"), {}).get(o, "")
+        t1 = scores.get((code, "T1"), {}).get(o, "")
+        row += [t0, t1, round(t1 - t0, 2) if t0 != "" and t1 != "" else ""]
     summary_rows.append(row)
+
+# --- sheet: codebook (the new instruments) ------------------------------------
+CODEBOOK_COLS = ["variable", "sheet", "scale_or_section", "values", "label"]
+codebook_rows = []
+for p, name, m, _, items in ATEC:
+    key = {"slc": "0=Very true, 1=Somewhat, 2=Not true", "sca": "0=Very, 1=Somewhat, 2=Not descriptive",
+           "soc": "0=Not descriptive, 1=Somewhat, 2=Very",
+           "hpb": "0=Not a problem, 1=Minor, 2=Moderate, 3=Serious"}[p]
+    codebook_rows += [[f"atec_{p}_{n:02d}", "atec", name, key, t] for n, t in enumerate(items, 1)]
+PGS_KEY = "0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity"
+codebook_rows += [[i, "vrpgs", d, PGS_KEY, label] for i, d, label in VRPGS]
+for var, values, label in [
+    ("child_fun", "1-5", "Child: how much fun"), ("child_feeling", "1-5", "Child: how they feel"),
+    ("child_play_again", "yes/maybe/no", "Child: play again"),
+    ("rated_engagement", "1-5", "Trainer: engagement"),
+    ("rated_independence", "1-5", "Trainer: independence"),
+    ("rated_comfort", "1-5 (5 = most comfortable)", "Trainer: comfort"),
+    ("rated_enjoyment", "1-5", "Trainer: enjoyment"),
+    ("rated_willingness", "1-5", "Trainer: willingness"),
+    ("went_well", "text", "Trainer note"), ("was_difficult", "text", "Trainer note"),
+    ("different_from_last", "text", "Trainer note")]:
+    codebook_rows.append([var, "session_ux", "User experience", values, label])
 
 # --- write CSVs + XLSX --------------------------------------------------------
 SHEETS = [
     ("participants", PARTICIPANT_COLS, participants_rows),
     ("summary", SUMMARY_COLS, summary_rows),
+    ("atec", ATEC_COLS, atec_rows),
+    ("vrpgs", VRPGS_COLS, vrpgs_rows),
+    ("session_ux", UX_COLS, ux_rows),
     ("trials", TRIAL_COLS, trial_rows),
     ("dose", DOSE_COLS, dose_rows),
-    ("battery", BATTERY_COLS, battery_rows),
     ("sessions", SESSION_COLS, session_rows),
     ("level_progress", LEVEL_PROGRESS_COLS, level_progress_rows),
     ("raw_events", RAW_COLS, raw_rows),
+    ("codebook", CODEBOOK_COLS, codebook_rows),
 ]
 for name, cols, rows in SHEETS:
+    assert all(len(r) == len(cols) for r in rows), name
     with open(os.path.join(OUT, f"{name}.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(cols)
@@ -564,37 +697,26 @@ from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
 
 wb = Workbook()
-wb.remove(wb.active)
-
-# README sheet
-readme = wb.create_sheet("README")
+readme = wb.active
+readme.title = "README"
 readme_lines = [
-    ("Autism Games — DUMMY research dataset (synthetic, for format preview only)", True),
-    ("", False),
-    (f"{len(roster)} participants · {len(sessions)} game sessions · {len(all_events)} events · generated 2026-07-18", False),
-    ("", False),
-    ("Sheets:", True),
-    ("  participants  — one row per child: code, demographics, profile_note (completer/partial/dropout)", False),
-    ("  summary       — ONE row per child, analysis-ready wide format: in-game skill scores (pre/post/delta, 0-100), dose totals, battery pre/post/gain. Start here for between-subjects analysis.", False),
-    ("  trials        — one row per SCORED trial (= /export/trials.csv). first_attempt_correct 0/1, chance, latency, VR fields.", False),
-    ("  dose          — one row per participant × game: sessions, trials, minutes, spacing (= /export/dose.csv).", False),
-    ("  battery        — pre/post outcomes: EIT/TOP/JAP (near transfer, primary), ASSP total + subscales (far transfer, secondary), NCT/SOUNDLOC controls (= the AssessmentScore import format).", False),
-    ("  sessions      — one row per play SESSION: start/end, duration, final score, event count (= /export/sessions.csv). Join to raw_events on session_id.", False),
-    ("  level_progress — one row per participant × game × level: attempts, best score/accuracy, unlock/pass/master flags 1/0 (= /export/level_progress.csv).", False),
-    ("  raw_events    — one row per recorded EVENT, all payload fields flattened (= /export/events_raw.csv). Source data for SPSS.", False),
-    ("", False),
-    ("Notes for analysis:", True),
-    ("  · Missingness is intentional: dropouts (P-005) have few sessions and NO post battery/ASSP; partials skip whole skills.", False),
-    ("  · Accuracy rises and latency falls across a game's repeated sessions (a learning curve to detect).", False),
-    ("  · NCT and SOUNDLOC are the discriminant controls — they should NOT improve pre→post, unlike the battery and ASSP.", False),
-    ("  · xr_presenting = 1 rows are VR sessions and carry head-scan telemetry; Schoolyard 360 is flat (0).", False),
-    ("  · Chance-correct accuracy yourself:  score = 100*max(0,(p-chance)/(1-chance)).", False),
-    ("  · All values are FAKE. Structure mirrors the real exports exactly.", False),
+    "Autism Games - DUMMY research dataset (synthetic, for format preview only)",
+    f"{len(roster)} participants, {len(visits)} visits, {len(sessions)} game sessions, {len(all_events)} events",
+    "",
+    "summary: one row per child (in-game skill scores, dose, user-experience means, ATEC and VR-PGS T0/T1/change)",
+    "atec: ATEC item points, subscales and total, per child per timepoint. LOWER = fewer difficulties, so a negative change is improvement",
+    "vrpgs: 22 items and 4 domain means (0-4), per child per timepoint. HIGHER = more often. No total score",
+    "session_ux: one row per visit; rows with is_second_rating=1 are a second trainer's Part B ratings",
+    "trials / dose / sessions / level_progress / raw_events: telemetry from the six 360 games",
+    "codebook: item wording and value coding for ATEC, VR-PGS and user experience",
+    "",
+    "P-005 drops out: 5 visits and no T1. P-003 and P-008 attend fewer visits.",
+    "CAUTION: trials.level reads 'easy' for five games (all but identifyemotions360) because the app does not record difficulty on their trials. Use level_progress.",
+    "All values are FAKE and improvement is built in. Do not report any result from this file.",
 ]
-for i, (txt, bold) in enumerate(readme_lines, start=1):
-    c = readme.cell(row=i, column=1, value=txt)
-    c.font = Font(bold=bold, size=13 if (bold and i == 1) else 11)
-readme.column_dimensions["A"].width = 120
+for i, txt in enumerate(readme_lines, start=1):
+    readme.cell(row=i, column=1, value=txt).font = Font(bold=i == 1, size=13 if i == 1 else 11)
+readme.column_dimensions["A"].width = 130
 
 HEAD_FILL = PatternFill("solid", fgColor="1E293B")
 HEAD_FONT = Font(bold=True, color="E2E8F0")
@@ -603,27 +725,14 @@ for name, cols, rows in SHEETS:
     ws.append(cols)
     for r in rows:
         ws.append(r)
-    for ci, _ in enumerate(cols, start=1):
+    for ci, col in enumerate(cols, start=1):
         cell = ws.cell(row=1, column=ci)
-        cell.fill = HEAD_FILL
-        cell.font = HEAD_FONT
-        cell.alignment = Alignment(horizontal="left")
-        letter = get_column_letter(ci)
-        width = min(26, max(11, max([len(str(cols[ci - 1]))] + [len(str(r[ci - 1])) for r in rows[:200]] or [10]) + 2))
-        ws.column_dimensions[letter].width = width
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{len(rows)+1}"
+        cell.fill, cell.font, cell.alignment = HEAD_FILL, HEAD_FONT, Alignment(horizontal="left")
+        longest = max([len(col)] + [len(str(r[ci - 1])) for r in rows[:200]])
+        ws.column_dimensions[get_column_letter(ci)].width = min(40, max(11, longest + 2))
+    ws.freeze_panes = "B2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{len(rows) + 1}"
+wb.save(os.path.join(OUT, "dummy_research_data.xlsx"))
 
-xlsx_path = os.path.join(OUT, "dummy_research_data.xlsx")
-wb.save(xlsx_path)
-
-print("participants:", len(roster))
-print("sessions    :", len(sessions))
-print("raw events  :", len(all_events), "| raw columns:", len(RAW_COLS))
-print("trials      :", len(trial_rows))
-print("dose rows   :", len(dose_rows))
-print("battery rows:", len(battery_rows))
-print("session rows:", len(session_rows))
-print("level rows  :", len(level_progress_rows))
-print("written to  :", OUT)
-print("files       :", ", ".join(sorted(os.listdir(OUT))))
+for name, cols, rows in SHEETS:
+    print(f"{name:15s} {len(rows):6d} rows  {len(cols):3d} cols")
