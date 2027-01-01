@@ -1471,7 +1471,7 @@ def export_all_zip(
 ASSESSMENT_CSV_COLUMNS = (
     "participant_code",
     "timepoint",  # pre | post | followup
-    "instrument",  # ATEC_TOTAL | ATEC_SPEECH | … | VRPGS_TOTAL | any other name
+    "instrument",  # ATEC_TOTAL | ATEC_SPEECH | … | VRPGS_EMOTION | … | any other name
     "form",  # A | B for parallel forms, else blank
     "raw_score",
     "n_options",  # forced-choice options → chance = 1/n_options
@@ -1491,7 +1491,10 @@ TEMPLATE_INSTRUMENTS = (
     "ATEC_SOCIABILITY",  # II. Sociability
     "ATEC_SENSORY",  # III. Sensory / Cognitive Awareness
     "ATEC_HEALTH",  # IV. Health / Physical / Behaviour
-    "VRPGS_TOTAL",
+    "VRPGS_EMOTION",  # VR-PGS has no total: one mean (0-4) per domain
+    "VRPGS_TURNTAKING",
+    "VRPGS_JOINTATTENTION",
+    "VRPGS_GENERALISATION",
 )
 TEMPLATE_TIMEPOINTS = ("pre", "post")
 _VALID_TIMEPOINTS = ("pre", "post", "followup")

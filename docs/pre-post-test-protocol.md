@@ -150,8 +150,7 @@ timepoint × instrument (`pre` = T0, `post` = T1, `followup` = T2):
 | `ATEC_TOTAL` | 179 |
 | `ATEC_SPEECH` · `ATEC_SOCIABILITY` · `ATEC_SENSORY` · `ATEC_HEALTH` | 28 · 40 · 36 · 75 |
 
-The blank template currently pre-lists `VRPGS_TOTAL`, which this protocol does not use: replace
-that row with the four domain names. The import accepts any name. A second informant is a
+The blank template pre-lists all of these. The import accepts any name. A second informant is a
 separate row with its own `rater_id` and `is_double_coded` set. The midpoint has no timepoint
 value in the import, so keep midpoint scores outside it. Item responses are not stored by the
 app: enter them in a separate sheet laid out like `vrpgs` and `atec` in
