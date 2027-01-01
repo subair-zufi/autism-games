@@ -21,17 +21,17 @@ data sheets, at three grains:
 | **Trial-level CSV** · `/api/admin/export/trials.csv` | `trials` | one row per scored trial | learning curves, RT/process, head-scan, error analysis |
 | **Dose CSV** · `/api/admin/export/dose.csv` | `dose` | one row per participant × game | dose-response, retention/spacing |
 | **Session UX CSV** · `/api/admin/export/session_ux.csv` | `session_ux` | one row per participant × visit × rater | the user-experience objective: across-session trajectories and overall experience |
-| **Export scores** · `/api/admin/assessments.csv` | `battery` | one row per entered score | pre/post outcomes: the near-transfer battery, the ASSP, and the control |
+| **Export scores** · `/api/admin/assessments.csv` | `assessments` | one row per entered score | pre/post outcomes: VR-PGS domains and ATEC |
 | **Participants CSV** · `/api/admin/export/participants.csv` | `participants` | one row per child | the de-identified demographic roster / covariates (no name/contact) |
 | **Codebook CSV** · `/api/admin/export/codebook.csv` | `codebook` | one row per variable | the data dictionary — type, unit and value meanings for every raw column |
 | **All raw (ZIP)** · `/api/admin/export/all.zip` | — | bundle | participants + raw_events + sessions + level_progress + codebook in one download |
-| *(derived from trials + dose + battery)* | `summary` | **one row per participant** | between-subjects analysis — **start here** |
+| *(derived from trials + dose + assessments)* | `summary` | **one row per participant** | between-subjects analysis — **start here** |
 
 ### Raw or derived — know which you are holding
 
 | | Files | What has been done to them |
 |---|---|---|
-| **Raw** (as stored) | `raw_events` · `sessions` · `level_progress` · `participants` · `battery` · `session_ux` | **Nothing.** Every recorded event and every entered score, exactly as saved. No scoring, no filtering, no banding, no aggregation. |
+| **Raw** (as stored) | `raw_events` · `sessions` · `level_progress` · `participants` · `assessments` · `session_ux` | **Nothing.** Every recorded event and every entered score, exactly as saved. No scoring, no filtering, no banding, no aggregation. |
 | **Derived** (convenience) | `trials` · `dose` · `summary` | The app's scoring applied: the first-attempt rule, chance-correction, session windows, per-skill and composite averaging. |
 
 **If you want to run your own statistics from scratch, use the raw files and ignore the
@@ -81,7 +81,7 @@ aggregate `correct` and `chance` per whatever grouping you choose.
    legitimate data about demo use — just not intervention data. Blank `xr_presenting` means
    the flag was not recorded: exclude it from the intervention set rather than assuming.
 3. **Understand the missingness.** Blank skill columns in `summary` mean the child
-   **never played** that skill (structural missing, not zero). `has_post_battery = 0`
+   **never played** that skill (structural missing, not zero). a missing T1 score
    flags dropouts with no post outcome. Decide intention-to-treat vs completer
    analysis explicitly.
 4. **Prefer the clean RT.** `latency_ms` includes spoken-prompt time; use
@@ -114,34 +114,20 @@ aggregate `correct` and `chance` per whatever grouping you choose.
 
 ## 4. Research questions → sheets & columns
 
-### Q1 — Did the training transfer? *(primary outcome)*
-Does in-game improvement move the **blinded near-transfer battery**, while the
-**non-social control (NCT) stays flat**?
+### Q1 — Did the trained behaviours appear in everyday life? *(primary outcome)*
+- **Sheet:** `summary` (one row per child), or `vrpgs` for items.
+- **Predictors:** in-game `{skill}` deltas (VR trials only).
+- **Outcomes:** the **VR-PGS** emotion recognition, turn-taking and joint attention means
+  (0–4, higher is better). There is no total.
+- **Analysis:** Wilcoxon per domain pre→post (Holm across three), between-arm contrast at T1;
+  correlate each domain's change with the in-game change for the same skill.
 
-- **Sheet:** `summary` (one row per child).
-- **Predictors:** `composite_delta`, or a specific `{skill}_delta` (VR trials only).
-- **Outcomes:** `eit_gain`, `top_gain`, `jap_gain` (trained) vs `nct_gain` /
-  `soundloc_gain` (controls).
-- **Analysis:** paired *t*/Wilcoxon on each instrument pre→post; correlate in-game
-  delta with battery gain; the trained–vs–NCT contrast is the specificity test.
-- **Expectation baked into the sample:** EIT/TOP/JAP gain, NCT ≈ 0.
-
-### Q1b — Did it reach everyday life? *(secondary outcome)*
-Same question one step further out: does the **informant-rated ASSP** move too?
-
-- **Sheet:** `summary`.
-- **Outcomes:** `assp_total_gain` (secondary endpoint) and the three subscale gains
-  (`assp_sr_gain`, `assp_spa_gain`, `assp_dsb_gain`), Holm-corrected within the family.
-- **Analysis:** paired *t*/Wilcoxon pre→post, plus the between-arm contrast at T1. If you
-  compare the ASSP against the NCT, **standardize both change scores first** — they are
-  different scales and different measurement modes (rating scale vs child task).
-- **Read it against Q1, not on its own.** The four-way interpretation table is fixed in
-  advance in [protocol §5.4](pre-post-test-protocol.md): battery gain + ASSP gain is the
-  strongest result; battery gain + ASSP flat is the *expected* one at 8 weeks and is not a
-  failure; ASSP gain without a battery gain is not headlined.
-- **Caveat to carry into the write-up:** the NCT rules out practice/compliance/maturation
-  for the child, not **informant expectancy** on the ASSP. Only the between-arm (waitlist)
-  contrast speaks to that — see [protocol §5.3](pre-post-test-protocol.md).
+### Q1b — Did wider difficulty change? *(secondary outcome)*
+- **Sheet:** `summary`, or `atec` for items.
+- **Outcomes:** **ATEC** total and four subscales. **Lower is better**, so improvement is a
+  negative change.
+- **Caveat to carry into the write-up:** both outcomes are parent reports from unblinded parents,
+  and there is no control task ([protocol §4](pre-post-test-protocol.md)).
 
 ### Q2 — How fast do children learn? *(learning curves)*
 - **Sheet:** `trials`, filtered to `xr_presenting = 1`.
@@ -175,17 +161,17 @@ Same question one step further out: does the **informant-rated ASSP** move too?
   `headYawContaminated` in `raw_events` flags exactly those trials — exclude or adjust.
 
 ### Q3 — Pre vs post within child
-- **Sheet:** `summary` — `{skill}_pre` / `{skill}_post` (in-game, VR trials only); or
-  `battery` in long form for the battery instruments, the ASSP and the control.
-- **Analysis:** paired tests / repeated-measures; effect sizes (Cohen's *d*, or
-  *d_z* for paired). ASSP is analysed on **raw** scores and raw change.
+- **Sheet:** `summary` — in-game first and last session per skill (VR trials only); or
+  `assessments` in long form for VR-PGS and ATEC.
+- **Analysis:** paired tests / repeated-measures; effect sizes. Rating scales are analysed on
+  **raw** scores and raw change.
 
 ### Q4 — Dose–response and retention *(the bridge from in-game data to the outcome)*
 - **Sheet:** `dose` (per game) and `summary` (`total_*`, `active_days`).
 - **Columns:** `n_sessions`, `n_scored_trials`, `total_minutes`, `span_days`,
   `median_gap_days` → predict gains. **Count VR sessions only** — desktop demo play is
   not dose.
-- **Analysis:** regress **battery** gain on dose (ASSP gain exploratorily); test for a
+- **Analysis:** regress each **VR-PGS domain** change on dose (ATEC change exploratorily); test for a
   minimal effective dose / diminishing returns; `median_gap_days` speaks to
   spacing/retention. Classroom as a random intercept.
 - **Why this matters more than it looks:** dose is measured objectively by the app, not
@@ -219,13 +205,10 @@ block as a process/attention measure within the VR trials instead.
 - **Joint-attention sub-skills:** group by `cue`/`cueKind`.
 
 ### Q8 — Reliability & psychometrics
-- **Inter-rater (battery):** `battery` rows for the same probe with different `rater_id`
-  (`is_double_coded = true`) → Cohen's **κ**, target ≥ .80 per code.
-- **Inter-rater (ASSP):** the same column pair, but the second `rater_id` is an independent
-  **informant**, not a video coder → **ICC(2,1)**, target ≥ .70 on the total.
-- **Internal consistency (ASSP):** Cronbach's α on T0 item data, computed before unblinding.
-  (Item-level ASSP responses are entered outside the app — the `battery` sheet stores the
-  scored totals.)
+- **Inter-rater (VR-PGS):** `assessments` rows for the same child and timepoint with a second
+  `rater_id` (`is_double_coded = true`) → **ICC(2,1)** per domain, target ≥ .70.
+- **Internal consistency:** Cronbach's α per VR-PGS domain and ATEC subscale on T0 item data,
+  computed before unblinding. Items are kept outside the app.
 - **In-game test–retest:** split `trials` by trial or session and correlate; item difficulty
   per emotion/cue from `raw_events`.
 
@@ -266,24 +249,24 @@ from it. The division of labour is fixed:
 | Question | Evidence | Status |
 |---|---|---|
 | Did the child improve **at the game**? | `summary` `{skill}_pre/post/delta`, `trials` curves | **Process** — never the study's result |
-| Did the trained **skill** improve? | EIT / TOP / JAP | **Primary outcome** |
-| Did it reach **everyday life**? | ASSP | Secondary outcome |
-| Did **more play** produce more gain? | `dose` × battery gain | The link between the two |
+| Do parents see the trained **behaviours** more? | VR-PGS domains | **Primary outcome** |
+| Did wider **difficulty** change? | ATEC | Secondary outcome |
+| Did **more play** produce more gain? | `dose` × VR-PGS change | The link between the two |
 | **How** did they improve? | latency, hints, head-scan, error types | Mechanism |
 | Did they **engage** at all? | sessions, minutes, level progression, on-task | Feasibility / fidelity |
 
 **In-game improvement is confounded with game familiarity, and that is by design.** A child
 gets better at Museum 360 partly because joint attention improved and partly because they
 learned Museum 360. Nothing in the telemetry can separate those two — which is the entire
-reason the battery exists, using different materials in a different room. So:
+reason the outcomes are measured outside the games. So:
 
 - **Never report an in-game gain as evidence of efficacy.** It belongs in a "did the
   intervention take?" section, not in the results for O1.
 - **Do report it**, because a study where children *didn't* improve in-game and *did*
-  improve on the battery would be strange, and one where neither moved tells you the dose or
+  improve on VR-PGS would be strange, and one where neither moved tells you the dose or
   the design failed rather than the concept.
-- The genuinely load-bearing use is the **correlation** between in-game gain and battery
-  gain (Q1) and the **dose–response** relationship (Q4). Those connect the process to the
+- The genuinely load-bearing use is the **correlation** between in-game gain and VR-PGS
+  change (Q1) and the **dose–response** relationship (Q4). Those connect the process to the
   outcome; the raw in-game numbers on their own do not.
 
 ### Report progression — it is the measure the score hides
@@ -323,19 +306,12 @@ complete account of the training without leaning on a fragile difference score.
 
 ## 5. Design notes carried in the data
 
-- **Chance is recoverable everywhere** (`chance` on trials; `n_options` on battery),
-  so you can always chance-correct.
-- **Two levels of transfer:** the battery (`EIT`/`TOP`/`JAP`) is the **primary**,
-  near-transfer outcome; the `ASSP_*` rows are the **secondary**, far-transfer one. Do not
-  pool them, and do not swap which is which after seeing results.
-- **Forms:** parallel forms `A`/`B` are counterbalanced on the battery and the `NCT` (`form`)
-  — post-test gains can't be item memory. The ASSP is one fixed translated form
-  (`form = SINGLE`); a rating scale has no item-memory problem.
-- **Discriminant control** (`NCT`) has identical response demands but no social
-  content; it anchors specificity against practice and maturation.
-- **Blinding & reliability** are represented by `rater_id` + `is_double_coded` — on the
-  battery these identify a second **video coder** (κ), on the ASSP a second independent
-  **informant** (ICC).
+- **Chance is recoverable** on every trial (`chance`), so in-game scores can be chance-corrected.
+  VR-PGS and ATEC are rating scales and are not.
+- **Direction differs:** VR-PGS higher is better, ATEC lower is better.
+- **Order of outcomes:** VR-PGS domains are primary, ATEC secondary. Do not swap them after seeing
+  results.
+- **Reliability** is represented by `rater_id` + `is_double_coded` (a second informant).
 - **`xr_presenting` is an inclusion filter, not a contrast:** `1` = the VR intervention,
   `0` = desktop demo play, blank = not recorded.
 
