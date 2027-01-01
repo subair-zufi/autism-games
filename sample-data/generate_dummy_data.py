@@ -244,6 +244,46 @@ def make_events(game, level, sess_id, student_id, user_id, code, t0, acc, lat):
     return evs, score, hits / n
 
 
+# --- what the app records around the play -------------------------------------
+# A second random stream, so that changing this part does not move the outcome scores.
+extra = random.Random(2027)
+CONTEXT = {"language": "ml", "voiceOn": True, "soundOn": True, "volume": 0.8, "appBuild": "dummy"}
+
+
+def as_recorded(evs, game, start, ending):
+    """Add game_start, turn prompts, the settings context and both event clocks.
+
+    ``ending`` is "completed" (reached the results screen), "quit" (left part-way)
+    or "open" (headset switched off, so no ending was recorded)."""
+    def like(template, etype, payload, when):
+        keep = {k: v for k, v in template.payload.items()
+                if k in ("difficulty", "xrPresenting", "inputMethod", "headYawContaminated",
+                         "pageHiddenMs", "pageHideCount", "pageWasHidden", "dwellProfile")}
+        return Ev(**{**vars(template), "id": uuid.uuid4(), "event_type": etype, "score": None,
+                     "payload": {**keep, **payload}, "created_at": when})
+
+    if ending != "completed":
+        cut = evs[:max(1, int((len(evs) - 1) * extra.uniform(0.3, 0.7)))]
+        if ending == "quit":
+            cut.append(like(cut[-1], "game_quit", {"reason": "left_game"},
+                            cut[-1].created_at + timedelta(seconds=2)))
+        evs = cut
+    out = [like(evs[0], "game_start", {}, start)]
+    for e in evs:
+        if game == "playroom360" and e.event_type in ("place_block", "hand_off"):
+            prompt = {"expects": e.event_type, "round": e.payload["round"]}
+            out.append(like(e, "turn_start", prompt, e.created_at - timedelta(milliseconds=900)))
+        out.append(e)
+    for i, e in enumerate(out):
+        e.step_index = i
+        e.payload = {**e.payload, **CONTEXT}
+        # occurred_at is when it happened; created_at is when it reached the server
+        e.occurred_at = e.created_at
+        e.client_timestamp = e.created_at
+        e.created_at = e.occurred_at + timedelta(milliseconds=extra.randint(80, 600))
+    return out
+
+
 # --- build the study ----------------------------------------------------------
 all_events, sessions, visits, events_by_student, roster = [], [], [], {}, []
 trainer_id = uuid.uuid4()
@@ -274,17 +314,31 @@ for code, gender, dob, level, iq, profile in PARTICIPANTS:
             sess_id = f"{code}-{game}-{n + 1:02d}"
             evs, final, got = make_events(game, lv, sess_id, sid, trainer_id, code, clock, acc, lat)
             end = evs[-1].created_at + timedelta(seconds=random.randint(20, 60))
+            ending = "quit" if stopped else "completed"
+            if code == "P-003" and game == "museum360" and n == 2:
+                ending = "open"  # one example of a headset switched off mid-game
+            evs = as_recorded(evs, game, clock, ending)
+            if code == "P-006" and game == "football360" and n == 2:
+                for e in evs:  # one example of a Wi-Fi drop: steps arrive 12 minutes late
+                    e.created_at += timedelta(minutes=12)
+            if ending == "open":
+                end = None
+            elif ending == "quit":
+                end = evs[-1].occurred_at
+            last_step = evs[-1].occurred_at
+            if ending != "completed":
+                final = None
             all_events.extend(evs)
             events_by_student[sid].extend(evs)
             sessions.append(SimpleNamespace(
                 session_id=sess_id, student_id=sid, user_id=trainer_id, game_key=game,
                 started_at=clock, ended_at=end, final_score=final, n_events=len(evs),
-                level=lv, accuracy=got,
+                level=lv, accuracy=got, outcome=ending, last_step=last_step,
             ))
             played[game] += 1
-            if got >= 0.8 and tier[game] < 2:
+            if ending == "completed" and got >= 0.8 and tier[game] < 2:
                 tier[game] += 1
-            clock = end + timedelta(seconds=random.randint(60, 180))
+            clock = (end or last_step) + timedelta(seconds=random.randint(60, 180))
         visits.append(SimpleNamespace(
             code=code, sid=sid, day=day, index=vi + 1, games=todays, stopped=stopped,
             minutes=max(1, round((clock - start).total_seconds() / 60)), recorded=clock,
@@ -295,15 +349,17 @@ today = date(2026, 8, 1)
 participants_rows = [[
     r["code"], str(r["sid"]), r["gender"], age_years(r["dob"], today),
     age_band(r["dob"], today), r["dob"].isoformat(), r["level"], r["iq"],
-    iq_band(r["iq"]), r["profile"],
+    iq_band(r["iq"]), "BUDS (dummy)", 1, datetime(2026, 5, 25, 9, 0).isoformat(),
 ] for r in roster]
 PARTICIPANT_COLS = ["participant_code", "student_id", "gender", "age_years", "age_band",
-                    "date_of_birth", "autism_level", "iq_score", "iq_band", "profile_note"]
+                    "date_of_birth", "autism_level", "iq_score", "iq_band",
+                    "rehabilitation_centre", "is_active", "created_at"]
 
 # --- sheet: raw_events (matches /export/events_raw.csv) -----------------------
-RAW_FIXED = ["event_id", "participant_code", "student_id", "game_key", "event_type",
-             "step_index", "event_score", "created_at", "gender", "date_of_birth",
-             "autism_level", "iq_score"]
+RAW_FIXED = ["event_id", "participant_code", "student_id", "user_id", "session_id",
+             "game_key", "event_type", "step_index", "event_score", "client_timestamp",
+             "created_at", "occurred_at", "gender", "date_of_birth", "autism_level",
+             "iq_score"]
 code_by_sid = {r["sid"]: r["code"] for r in roster}
 demo_by_sid = {r["sid"]: r for r in roster}
 payload_cols = scoring.ordered_payload_columns(all_events)  # stable column order
@@ -318,14 +374,15 @@ def raw_cell(v):
     return v
 
 
-all_events.sort(key=lambda e: (code_by_sid[e.student_id], e.created_at))
+all_events.sort(key=lambda e: (code_by_sid[e.student_id], e.occurred_at))
 raw_rows = []
 for e in all_events:
     r = demo_by_sid[e.student_id]
     p = e.payload
     raw_rows.append(
-        [str(e.id), r["code"], str(e.student_id), e.game_key, e.event_type,
-         e.step_index, "" if e.score is None else e.score, e.created_at.isoformat(),
+        [str(e.id), r["code"], str(e.student_id), str(e.user_id), e.session_id, e.game_key,
+         e.event_type, e.step_index, "" if e.score is None else e.score,
+         e.client_timestamp.isoformat(), e.created_at.isoformat(), e.occurred_at.isoformat(),
          r["gender"], r["dob"].isoformat(), r["level"], r["iq"]]
         + [raw_cell(p.get(k)) for k in payload_cols]
     )
@@ -376,7 +433,7 @@ for r in roster:
     spans_by_game = {}
     for s in sessions:
         if s.student_id == r["sid"] and s.game_key in scoring.SKILL_BY_GAME:
-            spans_by_game.setdefault(s.game_key, []).append((s.started_at, s.ended_at))
+            spans_by_game.setdefault(s.game_key, []).append((s.started_at, s.ended_at or s.last_step))
     for game in sorted(set(trials_by_game) | set(spans_by_game)):
         d = scoring.dose_summary(spans_by_game.get(game, []))
         dose_rows.append(demo + [
@@ -393,16 +450,17 @@ for r in roster:
 # (join on session_id). Un-banded participant attributes, like the raw dump.
 SESSION_COLS = ["session_id", "participant_code", "student_id", "user_id", "game_key",
                 "started_at", "ended_at", "duration_s", "final_score", "n_events",
-                "gender", "date_of_birth", "autism_level", "iq_score"]
+                "gender", "date_of_birth", "autism_level", "iq_score", "outcome", "end_source"]
 session_rows = []
 for s in sorted(sessions, key=lambda s: (code_by_sid[s.student_id], s.started_at)):
     r = demo_by_sid[s.student_id]
-    duration = round((s.ended_at - s.started_at).total_seconds()) if s.ended_at else ""
+    duration = round(((s.ended_at or s.last_step) - s.started_at).total_seconds())
     session_rows.append([
         s.session_id, r["code"], str(s.student_id), str(s.user_id), s.game_key,
         s.started_at.isoformat(), s.ended_at.isoformat() if s.ended_at else "",
         duration, "" if s.final_score is None else s.final_score, s.n_events,
         r["gender"], r["dob"].isoformat(), r["level"], r["iq"],
+        s.outcome, "recorded" if s.ended_at else "last_event",
     ])
 
 # --- sheet: level_progress (matches /export/level_progress.csv) ---------------
@@ -426,7 +484,7 @@ for r in roster:
     for game in LEVEL_BASED_GAMES:
         gsess = sorted(sess_by_sid_game.get((sid, game), []), key=lambda s: s.started_at)
         for level in LEVELS:
-            at = [s for s in gsess if s.level == level]
+            at = [s for s in gsess if s.level == level and s.outcome == "completed"]
             if not at:
                 continue
             best = max(at, key=lambda s: s.accuracy)
@@ -639,7 +697,8 @@ for r in roster:
                 "" if s.delta is None else s.delta]
     row += [len(my_visits), sum(v.stopped for v in my_visits), len(my_sessions),
             len(scoring.student_trial_records(events_by_student[sid])),
-            round(sum((s.ended_at - s.started_at).total_seconds() for s in my_sessions) / 60, 1),
+            round(sum(((s.ended_at or s.last_step) - s.started_at).total_seconds()
+                    for s in my_sessions) / 60, 1),
             len({s.game_key for s in my_sessions}), int((code, "T1") in scores)]
     mine = [dict(zip(UX_COLS, u)) for u in ux_rows if u[0] == code and u[6] == 0]
     row += [mean_nn([u[i] for u in mine]) for i in UX_ITEMS]
@@ -648,6 +707,23 @@ for r in roster:
         t1 = scores.get((code, "T1"), {}).get(o, "")
         row += [t0, t1, round(t1 - t0, 2) if t0 != "" and t1 != "" else ""]
     summary_rows.append(row)
+
+# --- sheet: assessments (matches /assessments.csv) -----------------------------
+ASSESSMENT_COLS = ["participant_code", "timepoint", "instrument", "form", "raw_score",
+                   "n_options", "max_score", "rater_id", "is_double_coded", "assessed_on", "notes"]
+INSTRUMENTS = [  # (instrument, score key, max)
+    ("ATEC_TOTAL", "atec_total", 179), ("ATEC_SPEECH", "atec_slc_total", 28),
+    ("ATEC_SOCIABILITY", "atec_soc_total", 40), ("ATEC_SENSORY", "atec_sca_total", 36),
+    ("ATEC_HEALTH", "atec_hpb_total", 75),
+] + [(f"VRPGS_{d.upper()}", f"vrpgs_{d}_mean", 4) for d in DOMAINS]
+assessed = {(a[0], a[1]): a[2] for a in atec_rows}
+assessment_rows = [
+    [code, {"T0": "pre", "T1": "post"}[tp], name, "", scores[(code, tp)][key], "", top, "",
+     "false", assessed[(code, tp)], ""]
+    for code, tp in sorted(assessed)
+    for name, key, top in INSTRUMENTS
+    if scores[(code, tp)].get(key, "") != ""
+]
 
 # --- sheet: codebook (the new instruments) ------------------------------------
 CODEBOOK_COLS = ["variable", "sheet", "scale_or_section", "values", "label"]
@@ -677,6 +753,7 @@ SHEETS = [
     ("summary", SUMMARY_COLS, summary_rows),
     ("atec", ATEC_COLS, atec_rows),
     ("vrpgs", VRPGS_COLS, vrpgs_rows),
+    ("assessments", ASSESSMENT_COLS, assessment_rows),
     ("session_ux", UX_COLS, ux_rows),
     ("trials", TRIAL_COLS, trial_rows),
     ("dose", DOSE_COLS, dose_rows),
@@ -707,7 +784,9 @@ readme_lines = [
     "atec: ATEC item points, subscales and total, per child per timepoint. LOWER = fewer difficulties, so a negative change is improvement",
     "vrpgs: 22 items and 4 domain means (0-4), per child per timepoint. HIGHER = more often. No total score",
     "session_ux: one row per visit; rows with is_second_rating=1 are a second trainer's Part B ratings",
+    "assessments: the entered scores as the app exports them (pre = T0, post = T1)",
     "trials / dose / sessions / level_progress / raw_events: telemetry from the six 360 games",
+    "sessions.outcome: completed, quit or open (cut off). raw_events.occurred_at: use this for timing",
     "codebook: item wording and value coding for ATEC, VR-PGS and user experience",
     "",
     "P-005 drops out: 5 visits and no T1. P-003 and P-008 attend fewer visits.",
