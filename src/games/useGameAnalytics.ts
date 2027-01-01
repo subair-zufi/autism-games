@@ -99,7 +99,11 @@ export function useGameAnalytics(gameKey: GameId, xrStore?: XrStoreLike) {
   const recordStep = useCallback(
     (eventType: string, payload?: Record<string, unknown>, opts?: { stepIndex?: number; score?: number }) => {
       if (!mounted.current) return
-      const enriched = { ...(payload ?? {}), ...inputContext() }
+      // The tier this step was played at. Added here so that no game can forget
+      // it: a step without one is scored and exported as "easy". A payload that
+      // names its own difficulty keeps it.
+      const difficulty = useSettings.getState().difficulty[gameKey]
+      const enriched = { difficulty, ...(payload ?? {}), ...inputContext() }
       void ensureSession().then((id) =>
         analytics.recordStep(gameKey, eventType, enriched, { ...opts, sessionId: id ?? undefined }),
       )

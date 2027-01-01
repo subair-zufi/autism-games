@@ -149,4 +149,12 @@ describe('useGameAnalytics', () => {
     await act(async () => { onScreen.result.current.recordStep('answer') })
     expect((analytics.recordStep as any).mock.calls[1][2]).not.toHaveProperty('dwellArmCount')
   })
+
+  it('tags every step with the difficulty the game is set to', async () => {
+    useSettings.getState().setDifficulty('football360', 'hard')
+    const { result } = renderHook(() => useGameAnalytics('football360'))
+    await act(async () => { result.current.recordStep('roll_return', { correct: true }) })
+    expect((analytics.recordStep as any).mock.calls[0][2]).toMatchObject({ difficulty: 'hard' })
+    useSettings.getState().setDifficulty('football360', 'easy')
+  })
 })

@@ -1,9 +1,9 @@
 participant_code,student_id,gender,age_years,age_band,date_of_birth,autism_level,iq_score,iq_band,profile_note
-P-001,cab35003-622d-4a97-bd82-7d47e7a99349,M,10,8-10,2016-03-12,Level 1,96,85-99,completer
-P-002,2de91fcb-5ce6-49d2-80ea-00df5abef1f9,F,12,11-12,2013-08-02,Level 1,104,100+,completer
-P-003,c05d6245-bfad-44fe-86a0-fea878eb04aa,M,9,8-10,2017-01-25,Level 2,78,70-84,partial
-P-004,230ca5c4-7608-472a-a685-439a49347331,M,14,13-15,2011-11-09,Level 2,86,85-99,completer
-P-005,0057f567-6f7e-49a8-b0af-fe9dd18a909f,F,8,8-10,2018-06-30,Level 3,61,<70,dropout
-P-006,55192667-8af6-4bd0-9952-0797cc9e4392,M,11,11-12,2015-04-18,Level 2,89,85-99,completer
-P-007,de8bc6ea-a377-4fc4-a968-9a0808b7e95a,F,13,13-15,2012-09-05,Level 1,109,100+,completer
-P-008,75a14ac7-52a9-4fcb-a2dc-8229b8053ccf,M,9,8-10,2016-12-01,Level 3,70,70-84,partial
+P-001,584b3be4-8f29-463a-9131-703ec9c2b0b5,M,10,8-10,2016-03-12,Level 1,96,85-99,completer
+P-002,707817cf-b178-4303-8bac-d7f50f3bd09f,F,12,11-12,2013-08-02,Level 1,104,100+,completer
+P-003,7c5064d2-c4d0-4d79-b1aa-086b1f0f3853,M,9,8-10,2017-01-25,Level 2,78,70-84,partial
+P-004,5f57ac3e-b1ed-40b2-838f-21ab5682ec49,M,14,13-15,2011-11-09,Level 2,86,85-99,completer
+P-005,911f1872-ca4a-4943-8662-ba56de26d66c,F,8,8-10,2018-06-30,Level 3,61,<70,dropout
+P-006,563e78d0-f8af-49e3-a49a-edf567c191a9,M,11,11-12,2015-04-18,Level 2,89,85-99,completer
+P-007,7e835bd9-8328-4ee9-911f-51672e7cedf7,F,13,13-15,2012-09-05,Level 1,109,100+,completer
+P-008,802b9e2e-fef3-4f4a-90ea-2c6ca1882597,M,9,8-10,2016-12-01,Level 3,70,70-84,partial

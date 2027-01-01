@@ -1,0 +1,111 @@
+variable,sheet,scale_or_section,values,label
+atec_slc_01,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Knows own name
+atec_slc_02,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Responds to 'No' or 'Stop'
+atec_slc_03,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Can follow some commands
+atec_slc_04,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Can use one word at a time
+atec_slc_05,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Can use 2 words at a time
+atec_slc_06,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Can use 3 words at a time
+atec_slc_07,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Knows 10 or more words
+atec_slc_08,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Can use sentences with 4+ words
+atec_slc_09,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Explains what he/she wants
+atec_slc_10,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Asks meaningful questions
+atec_slc_11,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Speech is meaningful/relevant
+atec_slc_12,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Uses successive sentences
+atec_slc_13,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Carries on good conversation
+atec_slc_14,atec,Speech/Language/Communication,"0=Very true, 1=Somewhat, 2=Not true",Normal ability for age
+atec_soc_01,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Seems to be in a shell
+atec_soc_02,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Ignores other people
+atec_soc_03,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Pays little attention when addressed
+atec_soc_04,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Uncooperative and resistant
+atec_soc_05,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",No eye contact
+atec_soc_06,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Prefers to be left alone
+atec_soc_07,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Shows no affection
+atec_soc_08,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Fails to greet parents
+atec_soc_09,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Avoids contact with others
+atec_soc_10,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Does not imitate
+atec_soc_11,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Dislikes being held/cuddled
+atec_soc_12,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Does not share or show
+atec_soc_13,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Does not wave 'bye bye'
+atec_soc_14,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Disagreeable/not compliant
+atec_soc_15,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Temper tantrums
+atec_soc_16,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Lacks friends/companions
+atec_soc_17,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Rarely smiles
+atec_soc_18,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Insensitive to other's feelings
+atec_soc_19,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Indifferent to being liked
+atec_soc_20,atec,Sociability,"0=Not descriptive, 1=Somewhat, 2=Very",Indifferent if parent(s) leave
+atec_sca_01,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Responds to own name
+atec_sca_02,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Responds to praise
+atec_sca_03,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Looks at people and animals
+atec_sca_04,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Looks at pictures/TV
+atec_sca_05,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive","Does drawing, coloring, art"
+atec_sca_06,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Plays with toys appropriately
+atec_sca_07,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Appropriate facial expression
+atec_sca_08,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Understands stories on TV
+atec_sca_09,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Understands explanations
+atec_sca_10,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Aware of environment
+atec_sca_11,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Aware of danger
+atec_sca_12,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Shows imagination
+atec_sca_13,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Initiates activities
+atec_sca_14,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Dresses self
+atec_sca_15,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive","Curious, interested"
+atec_sca_16,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Venturesome - explores
+atec_sca_17,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive","""Tuned in"" - not spacey"
+atec_sca_18,atec,Sensory/Cognitive Awareness,"0=Very, 1=Somewhat, 2=Not descriptive",Looks where others look
+atec_hpb_01,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Bed-wetting
+atec_hpb_02,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Wets pants/diapers
+atec_hpb_03,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Soils pants/diapers
+atec_hpb_04,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Diarrhea
+atec_hpb_05,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Constipation
+atec_hpb_06,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Sleep problems
+atec_hpb_07,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Eats too much/too little
+atec_hpb_08,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Extremely limited diet
+atec_hpb_09,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Hyperactive
+atec_hpb_10,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Lethargic
+atec_hpb_11,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Hits or injures self
+atec_hpb_12,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Hits or injures others
+atec_hpb_13,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Destructive
+atec_hpb_14,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Sound-sensitive
+atec_hpb_15,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Anxious/fearful
+atec_hpb_16,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Unhappy/crying
+atec_hpb_17,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Seizures
+atec_hpb_18,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Obsessive speech
+atec_hpb_19,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Rigid routines
+atec_hpb_20,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Shouts or screams
+atec_hpb_21,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Demands sameness
+atec_hpb_22,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Often agitated
+atec_hpb_23,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Not sensitive to pain
+atec_hpb_24,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Fixated on objects/topics
+atec_hpb_25,atec,Health/Physical/Behavior,"0=Not a problem, 1=Minor, 2=Moderate, 3=Serious",Repetitive movements
+E1,vrpgs,emotion,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Says/shows that someone at home is happy or sad
+E2,vrpgs,emotion,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Picks out who is upset when several people are together
+E3,vrpgs,emotion,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Notices you are getting irritated before you say anything
+E4,vrpgs,emotion,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Changes what they are doing when someone's face changes
+E5,vrpgs,emotion,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Explains why someone feels the way they do
+E6,vrpgs,emotion,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Notices when someone is pleased about something
+T1,vrpgs,turntaking,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Waits without grabbing while others take their turn
+T2,vrpgs,turntaking,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Takes their turn at the right moment without being told
+T3,vrpgs,turntaking,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Carries on without getting upset when the order changes
+T4,vrpgs,turntaking,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Passes things on to the next person
+T5,vrpgs,turntaking,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Starts a game or an exchange themselves
+T6,vrpgs,turntaking,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Keeps a back-and-forth going for several turns
+J1,vrpgs,jointattention,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity","Looks where you point, without being told what to look at"
+J2,vrpgs,jointattention,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity","Looks where you are looking, with no pointing and no words"
+J3,vrpgs,jointattention,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity","Brings you to see something, or shows you, unprompted"
+J4,vrpgs,jointattention,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity","Shows you ordinary, everyday things"
+J5,vrpgs,jointattention,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Looks back at your face after showing you something
+J6,vrpgs,jointattention,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Points at something just to share it
+J7,vrpgs,jointattention,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity","Hands the thing to the person asking, not whoever is nearest"
+G1,vrpgs,generalisation,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Does these with people outside the immediate family
+G2,vrpgs,generalisation,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Does these in places away from home
+G3,vrpgs,generalisation,"0=Never, 1=Rarely, 2=Sometimes, 3=Often, 4=Almost always, NO=No opportunity",Does these without being reminded first
+child_fun,session_ux,User experience,1-5,Child: how much fun
+child_feeling,session_ux,User experience,1-5,Child: how they feel
+child_play_again,session_ux,User experience,yes/maybe/no,Child: play again
+rated_engagement,session_ux,User experience,1-5,Trainer: engagement
+rated_independence,session_ux,User experience,1-5,Trainer: independence
+rated_comfort,session_ux,User experience,1-5 (5 = most comfortable),Trainer: comfort
+rated_enjoyment,session_ux,User experience,1-5,Trainer: enjoyment
+rated_willingness,session_ux,User experience,1-5,Trainer: willingness
+went_well,session_ux,User experience,text,Trainer note
+was_difficult,session_ux,User experience,text,Trainer note
+different_from_last,session_ux,User experience,text,Trainer note
