@@ -2,18 +2,21 @@
 import csv
 import io
 import json
+import uuid
 import zipfile
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_admin
 from ..models import (
+    EVENT_ORDER,
+    EVENT_TIME,
     Admin,
     AssessmentScore,
     GameEvent,
@@ -24,6 +27,7 @@ from ..models import (
     User,
 )
 from ..scoring import (
+    SCORING_EVENT_TYPES,
     SKILL_BY_GAME,
     VISIBLE_GAMES,
     ParticipantScores,
@@ -166,7 +170,7 @@ def user_events(
     rows = db.scalars(
         select(GameEvent)
         .where(GameEvent.user_id == user_id)
-        .order_by(GameEvent.created_at.desc())
+        .order_by(EVENT_TIME.desc())
         .limit(limit)
         .offset(offset)
     ).all()
@@ -235,7 +239,7 @@ def _overview_row(
         n_trials=ps.n_trials,
         composite=ps.composite,
         composite_delta=ps.composite_delta,
-        last_played=max((e.created_at for e in events), default=None),
+        last_played=max((e.happened_at for e in events), default=None),
     )
 
 
@@ -273,7 +277,7 @@ def students_overview(
     events = db.scalars(
         select(GameEvent)
         .where(GameEvent.student_id.in_([s.id for s in students]))
-        .order_by(GameEvent.created_at.asc())
+        .order_by(*EVENT_ORDER)
     ).all()
     by_student: dict[object, list[GameEvent]] = defaultdict(list)
     for e in events:
@@ -309,7 +313,7 @@ def student_profile(
     events = db.scalars(
         select(GameEvent)
         .where(GameEvent.student_id == student.id)
-        .order_by(GameEvent.created_at.asc())
+        .order_by(*EVENT_ORDER)
     ).all()
     mentor = db.get(User, student.mentor_id)
     ps = score_participant(events)
@@ -348,7 +352,7 @@ def student_events(
     rows = db.scalars(
         select(GameEvent)
         .where(GameEvent.student_id == student_id)
-        .order_by(GameEvent.created_at.desc())
+        .order_by(EVENT_TIME.desc())
         .limit(limit)
         .offset(offset)
     ).all()
@@ -381,7 +385,7 @@ def list_events(
         count_stmt = count_stmt.where(GameEvent.student_id == student_id)
     total = db.scalar(count_stmt) or 0
     rows = db.scalars(
-        stmt.order_by(GameEvent.created_at.desc()).limit(limit).offset(offset)
+        stmt.order_by(EVENT_TIME.desc()).limit(limit).offset(offset)
     ).all()
     return PaginatedEvents(total=total, items=[EventPublic.model_validate(e) for e in rows])
 
@@ -409,11 +413,6 @@ def analytics_summary(
         )
         or 0,
     )
-
-
-# Event types the standardised scorer consumes (see app/scoring.py). Pulling
-# only these keeps the per-game score query light on large event tables.
-SCORING_EVENT_TYPES = ("answer", "roll_return", "place_block", "impatient_tap", "share")
 
 
 @router.get("/analytics/games", response_model=list[GameBreakdownItem])
@@ -444,7 +443,7 @@ def analytics_games(
             GameEvent.game_key.in_(VISIBLE_GAMES),
             GameEvent.event_type.in_(SCORING_EVENT_TYPES),
         )
-        .order_by(GameEvent.created_at.asc())
+        .order_by(*EVENT_ORDER)
     ).all()
     by_game: dict[str, list[GameEvent]] = defaultdict(list)
     for e in scoring_events:
@@ -633,6 +632,7 @@ RAW_FIXED_COLUMNS = (
     "event_score",  # the GameEvent.score column (game_over final tally); payload `score` is separate
     "client_timestamp",
     "created_at",
+    "occurred_at",  # when it happened, clock-corrected: the one to use for timing
     "gender",
     "date_of_birth",
     "autism_level",
@@ -668,7 +668,7 @@ def _events_raw_table(db: Session) -> tuple[list[str], list[list[object]]]:
     events = db.scalars(
         select(GameEvent)
         .where(GameEvent.student_id.isnot(None))
-        .order_by(GameEvent.created_at.asc())
+        .order_by(*EVENT_ORDER)
     ).all()
 
     payload_cols = ordered_payload_columns(events)
@@ -691,6 +691,7 @@ def _events_raw_table(db: Session) -> tuple[list[str], list[list[object]]]:
                 _c(e.score),
                 e.client_timestamp.isoformat() if e.client_timestamp else "",
                 e.created_at.isoformat() if e.created_at else "",
+                e.happened_at.isoformat() if e.happened_at else "",
                 (s.gender if s else "") or "",
                 s.date_of_birth.isoformat() if s and s.date_of_birth else "",
                 (s.autism_level if s else "") or "",
@@ -761,7 +762,7 @@ def export_trials_csv(
         events = db.scalars(
             select(GameEvent)
             .where(GameEvent.student_id == s.id)
-            .order_by(GameEvent.created_at.asc())
+            .order_by(*EVENT_ORDER)
         ).all()
         records = student_trial_records(events)
         if not records:
@@ -825,6 +826,7 @@ def export_dose_csv(
     today = date.today()
     students = db.scalars(select(Student).order_by(Student.created_at.asc())).all()
 
+    last_event = _last_event_times(db)
     rows: list[list[object]] = []
     for s in students:
         sessions = db.scalars(
@@ -833,7 +835,7 @@ def export_dose_csv(
         events = db.scalars(
             select(GameEvent)
             .where(GameEvent.student_id == s.id)
-            .order_by(GameEvent.created_at.asc())
+            .order_by(*EVENT_ORDER)
         ).all()
         trials_by_game: dict[str, int] = defaultdict(int)
         for r in student_trial_records(events):
@@ -841,7 +843,8 @@ def export_dose_csv(
         spans_by_game: dict[str, list] = defaultdict(list)
         for sess in sessions:
             if sess.game_key in SKILL_BY_GAME:  # roster games only
-                spans_by_game[sess.game_key].append((sess.started_at, sess.ended_at))
+                end, _ = _session_end(sess, last_event)
+                spans_by_game[sess.game_key].append((sess.started_at, end))
 
         game_keys = sorted(set(trials_by_game) | set(spans_by_game))
         if not game_keys:
@@ -881,14 +884,41 @@ SESSIONS_CSV_COLUMNS = (
     "game_key",
     "started_at",
     "ended_at",
-    "duration_s",  # ended_at - started_at in seconds; blank if the session never closed
+    "duration_s",  # end - started_at in seconds; see end_source for which end
     "final_score",  # GameSession.final_score (raw per-game tally, not the standardised score)
     "n_events",  # recorded events attached to this session
     "gender",
     "date_of_birth",
     "autism_level",
     "iq_score",
+    "outcome",  # completed | quit | open
+    "end_source",  # recorded | last_event | "" — what duration_s was measured to
 )
+
+
+def _last_event_times(db: Session) -> dict[uuid.UUID, datetime]:
+    """When the last step of each session happened. Stands in for the end of a
+    session that never recorded one (the headset was shut down mid-game), which
+    would otherwise contribute no play time at all."""
+    return dict(
+        db.execute(
+            select(GameEvent.session_id, func.max(EVENT_TIME))
+            .where(GameEvent.session_id.isnot(None))
+            .group_by(GameEvent.session_id)
+        ).all()
+    )
+
+
+def _session_end(
+    sess: GameSession, last_event: dict[uuid.UUID, datetime]
+) -> tuple[datetime | None, str]:
+    """(end, where it came from) for a session. Never before its start."""
+    if sess.ended_at is not None:
+        return max(sess.ended_at, sess.started_at), "recorded"
+    last = last_event.get(sess.id)
+    if last is not None:
+        return max(last, sess.started_at), "last_event"
+    return None, ""
 
 
 def _sessions_table(db: Session) -> tuple[list[str], list[list[object]]]:
@@ -911,15 +941,28 @@ def _sessions_table(db: Session) -> tuple[list[str], list[list[object]]]:
             .group_by(GameEvent.session_id)
         ).all()
     )
+    last_event = _last_event_times(db)
+    # How each session finished. Played to the results screen wins over a quit.
+    outcomes = {
+        sid: "completed" if finished else "quit"
+        for sid, finished in db.execute(
+            select(
+                GameEvent.session_id,
+                func.max(case((GameEvent.event_type == "game_over", 1), else_=0)),
+            )
+            .where(
+                GameEvent.session_id.isnot(None),
+                GameEvent.event_type.in_(("game_over", "game_quit")),
+            )
+            .group_by(GameEvent.session_id)
+        ).all()
+    }
 
     rows: list[list[object]] = []
     for sess in sessions:
         s = students.get(sess.student_id)
-        duration = (
-            round((sess.ended_at - sess.started_at).total_seconds())
-            if sess.ended_at is not None and sess.started_at is not None
-            else None
-        )
+        end, end_source = _session_end(sess, last_event)
+        duration = round((end - sess.started_at).total_seconds()) if end is not None else None
         rows.append(
             [
                 str(sess.id),
@@ -936,6 +979,8 @@ def _sessions_table(db: Session) -> tuple[list[str], list[list[object]]]:
                 s.date_of_birth.isoformat() if s and s.date_of_birth else "",
                 (s.autism_level if s else "") or "",
                 _c(s.iq_score if s else None),
+                outcomes.get(sess.id, "open"),
+                end_source,
             ]
         )
     return list(SESSIONS_CSV_COLUMNS), rows
@@ -1236,15 +1281,18 @@ _CODEBOOK: tuple[tuple[str, str, str, str, str, str], ...] = (
     ("created_at", "participants,level_progress", "datetime", "", "ISO 8601", "Row creation time (server, UTC)."),
     # --- event fixed columns ---
     ("game_key", "raw_events,sessions,level_progress,trials,dose", "string", "", "", "Game identifier (e.g. emotionrecognition, museum360)."),
-    ("event_type", "raw_events", "string", "", "answer | roll_return | place_block | hand_off | impatient_tap | share | no_share | game_over | …", "The kind of step recorded."),
+    ("event_type", "raw_events", "string", "", "game_start | answer | cue_ready | roll_return | premature_roll | turn_start | place_block | hand_off | impatient_tap | no_response | share | no_share | game_over | game_quit | …", "The kind of step recorded. Every session opens with game_start and closes with game_over (finished) or game_quit (left part-way); one with neither was cut off."),
     ("step_index", "raw_events", "int", "count", "", "0-based order of the step within its session."),
     ("event_score", "raw_events", "int", "points", "", "GameEvent.score — running/final game tally on the event (distinct from payload 'score')."),
-    ("client_timestamp", "raw_events", "datetime", "", "ISO 8601", "Client-reported event time (optional)."),
-    ("created_at (event)", "raw_events", "datetime", "", "ISO 8601", "Authoritative server time the event was stored."),
+    ("client_timestamp", "raw_events", "datetime", "", "ISO 8601", "Event time on the device's own clock, which may be wrong. Prefer occurred_at."),
+    ("created_at (event)", "raw_events", "datetime", "", "ISO 8601", "When the event reached the server. Later than it happened if the Wi-Fi was down."),
+    ("occurred_at", "raw_events", "datetime", "", "ISO 8601", "When the event happened, corrected for a wrong device clock. Use this for anything time-sensitive. Equals created_at on events from before 2027-01."),
     # --- session columns ---
-    ("started_at", "sessions", "datetime", "", "ISO 8601", "Session start time."),
-    ("ended_at", "sessions", "datetime", "", "ISO 8601", "Session end time (blank if never closed)."),
-    ("duration_s", "sessions", "int", "seconds", "", "ended_at − started_at (blank if the session never closed)."),
+    ("started_at", "sessions", "datetime", "", "ISO 8601", "When play started."),
+    ("ended_at", "sessions", "datetime", "", "ISO 8601", "When play finished or was quit (blank if never closed)."),
+    ("duration_s", "sessions", "int", "seconds", "", "Play time, from started_at to the end named in end_source."),
+    ("outcome", "sessions", "string", "", "completed | quit | open", "completed = reached the results screen; quit = left part-way; open = cut off with no ending recorded (e.g. headset switched off)."),
+    ("end_source", "sessions", "string", "", "recorded | last_event", "recorded = duration_s runs to ended_at; last_event = the session never closed, so it runs to its last recorded step and is a minimum."),
     ("final_score", "sessions", "int", "points", "", "Session final tally (raw per-game, not the standardised score)."),
     ("n_events", "sessions", "int", "count", "", "Number of recorded events attached to the session."),
     # --- level_progress columns ---
@@ -1287,7 +1335,7 @@ _CODEBOOK: tuple[tuple[str, str, str, str, str, str], ...] = (
     ("visibleCount", "raw_events", "int", "count", "", "Options on screen (pointing games) → chance = 1/visibleCount."),
     ("boardCount", "raw_events", "int", "count", "", "Answer options presented (quiz games)."),
     # --- payload: latency / process ---
-    ("latencyMs", "raw_events", "int", "ms", "", "Response latency; INCLUDES spoken-prompt time — avoid for RT claims."),
+    ("latencyMs", "raw_events", "int", "ms", "", "Response latency; INCLUDES spoken-prompt time — avoid for RT claims. On place_block and hand_off it runs from the moment the action became the child's to take."),
     ("latencyFromPromptEndMs", "raw_events", "int", "ms", "", "Clean RT from TTS onend (subset of games only)."),
     ("hinted", "raw_events", "bool01", "", "1 | 0", "A hint had fired before the answer."),
     # --- payload: condition / construct ---
@@ -1328,6 +1376,18 @@ _CODEBOOK: tuple[tuple[str, str, str, str, str, str], ...] = (
     ("dwellDrainedMs", "raw_events", "int", "ms", "", "Dwell progress lost to those breaks — graded severity, where the count is not."),
     ("dwellArmCount", "raw_events", "int", "count", "", "Options chosen by gaze this trial; >1 means the child switched target before answering."),
     ("dwellArmedNoConfirm", "raw_events", "bool01", "", "1 | 0", "The child chose an option and never managed to confirm it: attention succeeded, the motor confirmation did not. Scoring these as a failure to find the target is the confound."),
+    # --- payload: session setup, taken step by step because the trainer can change it ---
+    ("language", "raw_events", "string", "", "en | ml", "Language the game was spoken and shown in."),
+    ("voiceOn", "raw_events", "bool01", "", "1 | 0", "Spoken prompts were on."),
+    ("soundOn", "raw_events", "bool01", "", "1 | 0", "Sound effects were on."),
+    ("volume", "raw_events", "float", "0-1", "0 = silent … 1 = full", "Game volume."),
+    ("appBuild", "raw_events", "string", "", "", "App build that recorded the step, for dating a change made during the study."),
+    # --- payload: turn-taking detail ---
+    ("expects", "raw_events", "string", "", "place_block | hand_off", "On turn_start and no_response: what the child was being waited on to do (Playroom 360). no_response fires once if they have not done it after 20 s; it is not a scored trial."),
+    ("reason", "raw_events", "string", "", "left_game | restarted | participant_changed", "On game_quit: how the game was left."),
+    ("rally", "raw_events", "int", "count", "", "0-based pass number (Football 360 / Roll-Back)."),
+    ("initiate", "raw_events", "bool01", "", "1 | 0", "The child started this pass rather than answering one (Football 360 / Roll-Back)."),
+    ("result", "raw_events", "string", "", "wrong-partner", "Why a roll_return was wrong."),
     # --- payload: bookkeeping ---
     ("round", "raw_events", "int", "count", "", "Round index within a game session."),
     ("slot", "raw_events", "int", "count", "", "Turn slot (turn-taking games)."),
@@ -1406,13 +1466,13 @@ def export_all_zip(
 
 
 # ---------------------------------------------------------------------------
-# Outcome scores (pre/post ASSP + discriminant control) — CSV round-trip
+# Outcome scores (pre/post, entered from paper) — CSV round-trip
 # ---------------------------------------------------------------------------
 ASSESSMENT_CSV_COLUMNS = (
     "participant_code",
     "timepoint",  # pre | post | followup
-    "instrument",  # EIT | TOP | JAP | ASSP_TOTAL | ASSP_SR | ASSP_SPA | ASSP_DSB | NCT | SOUNDLOC | ...
-    "form",  # A | B (parallel forms: battery + NCT) | SINGLE for the ASSP
+    "instrument",  # ATEC_TOTAL | ATEC_SPEECH | … | VRPGS_TOTAL | any other name
+    "form",  # A | B for parallel forms, else blank
     "raw_score",
     "n_options",  # forced-choice options → chance = 1/n_options
     "max_score",
@@ -1422,20 +1482,16 @@ ASSESSMENT_CSV_COLUMNS = (
     "notes",
 )
 
-# The outcome measures a blank template pre-lists per participant: the
-# near-transfer battery (primary), the ASSP total and its three subscales
-# (secondary, far transfer), then the discriminant control block
-# (edit/extend freely — import accepts any instrument name).
+# The outcome measures a blank template pre-lists per participant: the two paper
+# tests given before and after the games. Import accepts any instrument name, so
+# others can be added in the sheet and scores stored earlier are unaffected.
 TEMPLATE_INSTRUMENTS = (
-    "EIT",  # Emotion Identification Test
-    "TOP",  # Turn-Taking Observation Probe
-    "JAP",  # Joint Attention Probe
-    "ASSP_TOTAL",
-    "ASSP_SR",  # Social Reciprocity
-    "ASSP_SPA",  # Social Participation-Avoidance
-    "ASSP_DSB",  # Detrimental Social Behaviours (reverse-scored)
-    "NCT",  # non-social control - expected flat
-    "SOUNDLOC",  # non-social orienting control - expected flat
+    "ATEC_TOTAL",  # lower is better, so an improvement is a NEGATIVE change
+    "ATEC_SPEECH",  # I. Speech / Language / Communication
+    "ATEC_SOCIABILITY",  # II. Sociability
+    "ATEC_SENSORY",  # III. Sensory / Cognitive Awareness
+    "ATEC_HEALTH",  # IV. Health / Physical / Behaviour
+    "VRPGS_TOTAL",
 )
 TEMPLATE_TIMEPOINTS = ("pre", "post")
 _VALID_TIMEPOINTS = ("pre", "post", "followup")

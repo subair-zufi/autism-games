@@ -5,6 +5,8 @@ import { analytics, type LevelProgress } from '../services/analytics'
 import { useAuth } from '../state/auth'
 import { ProgressBar } from '../components/ProgressBar'
 import { BackIcon, HomeIcon, PlayIcon } from '../components/icons'
+import { RecordingStatus } from '../components/RecordingStatus'
+import { useOnline } from '../state/connection'
 import { playTap } from '../services/sounds'
 
 export function GameDetail() {
@@ -13,7 +15,9 @@ export function GameDetail() {
   const game = gameId ? gameById(gameId) : undefined
   const students = useAuth((s) => s.students)
   const activeStudentId = useAuth((s) => s.activeStudentId)
+  const switchStudent = useAuth((s) => s.switchStudent)
   const active = students.find((s) => s.id === activeStudentId) ?? null
+  const online = useOnline()
 
   // With no participant selected, sessions/steps are recorded without a
   // student_id and the data is effectively lost for the study. Block play until
@@ -65,6 +69,9 @@ export function GameDetail() {
   }
 
   const playUnrecorded = () => {
+    // The list can be missing the selected child (it failed to load, say) while
+    // they are still the one recorded for. Unrecorded has to mean it.
+    switchStudent(null)
     playTap()
     navigate(game.path)
   }
@@ -80,12 +87,14 @@ export function GameDetail() {
         </div>
       </header>
 
+      <RecordingStatus />
+
       {!active && (
         <div className="detail-guard" role="alert">
           <span className="detail-guard-icon" aria-hidden>⚠️</span>
           <div className="detail-guard-body">
             <strong>No participant selected</strong>
-            <p>This session will not be recorded — no progress or research data will be saved.</p>
+            <p>This session will not be recorded for any child — no progress or research data will be saved.</p>
             <div className="detail-guard-actions">
               <Link to="/participants" className="detail-guard-select">Select participant</Link>
               {dismissedGuard && (
@@ -120,7 +129,7 @@ export function GameDetail() {
       </div>
 
       <section className="detail-play">
-        <button className="btn-primary" onClick={() => play()}>
+        <button className="btn-primary" disabled={!online} onClick={() => play()}>
           <PlayIcon /> Play
         </button>
       </section>

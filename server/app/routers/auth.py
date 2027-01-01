@@ -89,6 +89,20 @@ def login(data: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
     return AuthResponse(access_token=token, created=False, user=UserPublic.model_validate(user))
 
 
+@router.post("/refresh", response_model=AuthResponse)
+def refresh(current_user: User = Depends(get_current_user)) -> AuthResponse:
+    """Exchange a login that still works for a fresh one.
+
+    The app calls this once a day while it is in use, so a headset used every
+    week never reaches the end of its login in the middle of a session.
+    """
+    return AuthResponse(
+        access_token=create_player_token(str(current_user.id)),
+        created=False,
+        user=UserPublic.model_validate(current_user),
+    )
+
+
 @router.get("/me", response_model=UserPublic)
 def me(current_user: User = Depends(get_current_user)) -> UserPublic:
     return UserPublic.model_validate(current_user)

@@ -14,7 +14,16 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user
-from ..models import Student, User, participant_code_seq
+from ..models import (
+    AssessmentScore,
+    GameEvent,
+    GameSession,
+    LevelProgress,
+    SessionExperience,
+    Student,
+    User,
+    participant_code_seq,
+)
 from ..schemas import StudentCreate, StudentPublic, StudentUpdate
 
 router = APIRouter(prefix="/api/students", tags=["students"])
@@ -134,14 +143,33 @@ def update_student(
     return StudentPublic.model_validate(student)
 
 
+#: Everything that can hold data about a participant.
+_RECORD_TABLES = (GameSession, GameEvent, LevelProgress, SessionExperience, AssessmentScore)
+
+
+def _has_records(db: Session, student_id: uuid.UUID) -> bool:
+    return any(
+        db.scalar(select(table.id).where(table.student_id == student_id).limit(1)) is not None
+        for table in _RECORD_TABLES
+    )
+
+
 @router.delete("/{student_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_student(
     student_id: uuid.UUID,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> None:
-    """Delete a student. Their past events/sessions are kept but detached
-    (``student_id`` is set to NULL)."""
+    """Take a participant off the list without losing anything they did.
+
+    One with nothing recorded (a typo, a duplicate) is deleted. One with data is
+    archived instead: deleting used to detach their sessions, which put them
+    outside every export, and to erase their user-experience and outcome records
+    outright — from a bin icon beside the Select button.
+    """
     student = resolve_owned_student(db, user, student_id)
-    db.delete(student)
+    if _has_records(db, student_id):
+        student.is_active = False
+    else:
+        db.delete(student)
     db.commit()

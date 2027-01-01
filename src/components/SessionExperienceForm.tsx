@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { analytics, type SessionExperience, type SessionExperienceInput } from '../services/analytics'
+import {
+  analytics,
+  type SessionExperience,
+  type SessionExperienceInput,
+  type SubmitResult,
+} from '../services/analytics'
+import { newId } from '../services/ids'
 
 /**
  * The end-of-session user-experience record, on the trainer's phone.
@@ -173,6 +179,39 @@ function todayISO(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
+/** The server's limits, so the trainer meets them while typing and not as a
+ *  refusal after the child has gone home. */
+const NOTE_MAX = 2000
+const STOP_REASON_MAX = 500
+const RATER_ID_MAX = 80
+const MINUTES_MAX = 600
+const SESSIONS_A_DAY_MAX = 10
+
+/** A blank form. Each has its own id, which is what makes the afternoon's record a
+ *  second record and not a correction of the morning's. */
+function blankForm(studentId: string): SessionExperienceInput {
+  return { id: newId(), student_id: studentId, visit_date: todayISO() }
+}
+
+/** A saved record, back in the form for correcting. */
+function formFrom(row: SessionExperience): SessionExperienceInput {
+  const { created_at: _created, updated_at: _updated, ...answers } = row
+  return answers
+}
+
+function describe(result: SubmitResult): string {
+  switch (result.status) {
+    case 'saved':
+      return 'Saved.'
+    case 'queued':
+      return 'Saved on this device — it will sync when the connection is back.'
+    case 'refused':
+      return `Not saved — the server did not accept it (${result.error}). Correct it and save again.`
+    case 'signed-out':
+      return 'Not saved. Sign in on this device and try again.'
+  }
+}
+
 export function SessionExperienceForm({
   studentId,
   studentName,
@@ -185,10 +224,11 @@ export function SessionExperienceForm({
   onDone?: () => void
 }) {
   const [open, setOpen] = useState(false)
-  const [form, setForm] = useState<SessionExperienceInput>(() => ({
-    student_id: studentId,
-    visit_date: todayISO(),
-  }))
+  const [form, setForm] = useState<SessionExperienceInput>(() => blankForm(studentId))
+  /** Something has been entered that is not saved yet. */
+  const [dirty, setDirty] = useState(false)
+  /** The form holds an earlier record that is being corrected. */
+  const [correcting, setCorrecting] = useState(false)
   const [history, setHistory] = useState<SessionExperience[]>([])
   const [saving, setSaving] = useState(false)
   const [result, setResult] = useState<string | null>(null)
@@ -196,9 +236,32 @@ export function SessionExperienceForm({
   // Reset when the console switches child, so one child's answers can never be
   // saved against another.
   useEffect(() => {
-    setForm({ student_id: studentId, visit_date: todayISO() })
+    setForm(blankForm(studentId))
+    setDirty(false)
+    setCorrecting(false)
+    setHistory([])
     setResult(null)
   }, [studentId])
+
+  /** Open on a blank form, unless there are answers in it nobody has saved. Once a
+   *  record is saved the next opening is the next session: this console stays open
+   *  all day, and the form used to come back holding the morning's answers, ready
+   *  to be saved over them. */
+  function openForm() {
+    if (!dirty) {
+      setForm(blankForm(studentId))
+      setCorrecting(false)
+      setResult(null)
+    }
+    setOpen(true)
+  }
+
+  function correct(row: SessionExperience) {
+    setForm(formFrom(row))
+    setCorrecting(true)
+    setDirty(false)
+    setResult(null)
+  }
 
   useEffect(() => {
     if (!open) return
@@ -212,35 +275,40 @@ export function SessionExperienceForm({
   }, [open, studentId])
 
   const last = useMemo(
-    () => history.filter((r) => !r.is_second_rating).slice(-1)[0] ?? null,
-    [history],
+    () => history.filter((r) => !r.is_second_rating && r.id !== form.id).slice(-1)[0] ?? null,
+    [history, form.id],
   )
+  /** What the trainer has already recorded for this child on the form's date. */
+  const sameDay = history.filter(
+    (r) => !r.is_second_rating && r.visit_date === form.visit_date && r.id !== form.id,
+  )
+  const raterMissing = !!form.is_second_rating && !form.rater_id?.trim()
 
-  const set = <K extends keyof SessionExperienceInput>(key: K, value: SessionExperienceInput[K]) =>
+  const set = <K extends keyof SessionExperienceInput>(key: K, value: SessionExperienceInput[K]) => {
+    setDirty(true)
     setForm((f) => ({ ...f, [key]: value }))
+  }
 
   async function save() {
     setSaving(true)
     setResult(null)
-    const { saved, queued } = await analytics.submitSessionExperience({
-      ...form,
-      games_played: gamesPlayed.length ? gamesPlayed : form.games_played,
-    })
+    const games_played = correcting || !gamesPlayed.length ? form.games_played : gamesPlayed
+    const outcome = await analytics.submitSessionExperience({ ...form, games_played })
     setSaving(false)
-    setResult(
-      saved && !queued
-        ? 'Saved.'
-        : queued
-          ? 'Saved on this device — it will sync when the connection is back.'
-          : 'Not saved. Sign in on this device and try again.',
-    )
-    if (saved && !queued) onDone?.()
+    setResult(describe(outcome))
+    if (outcome.status === 'saved' || outcome.status === 'queued') {
+      // Saving again from here corrects this same record, with the same games.
+      setForm((f) => ({ ...f, games_played }))
+      setCorrecting(true)
+      setDirty(false)
+      onDone?.()
+    }
   }
 
   if (!open) {
     return (
       <section className="rc-section">
-        <button className="rc-btn go sx-open" type="button" onClick={() => setOpen(true)}>
+        <button className="rc-btn go sx-open" type="button" onClick={openForm}>
           📝 End-of-session record
         </button>
         <p className="rc-hint">
@@ -259,7 +327,36 @@ export function SessionExperienceForm({
         <input
           type="date"
           value={form.visit_date}
-          onChange={(e) => set('visit_date', e.target.value)}
+          onChange={(e) => e.target.value && set('visit_date', e.target.value)}
+        />
+      </label>
+
+      {!correcting && !form.is_second_rating && sameDay.length > 0 && (
+        <p className="rc-alert">
+          {studentName} already has a record for this day. This form will be saved as{' '}
+          <strong>session {sameDay.length + 1}</strong> of the day.{' '}
+          <button
+            type="button"
+            className="link-accent"
+            onClick={() => correct(sameDay[sameDay.length - 1])}
+          >
+            Correct the earlier record instead
+          </button>
+        </p>
+      )}
+
+      <label className="field sx-date">
+        <span>Minutes in the headset</span>
+        <input
+          type="number"
+          inputMode="numeric"
+          min={0}
+          max={MINUTES_MAX}
+          value={form.minutes ?? ''}
+          onChange={(e) => {
+            const n = e.target.value === '' ? NaN : Math.round(Number(e.target.value))
+            set('minutes', Number.isFinite(n) ? Math.min(MINUTES_MAX, Math.max(0, n)) : null)
+          }}
         />
       </label>
 
@@ -327,6 +424,7 @@ export function SessionExperienceForm({
         <span>9. What went well today?</span>
         <textarea
           rows={2}
+          maxLength={NOTE_MAX}
           value={form.went_well ?? ''}
           onChange={(e) => set('went_well', e.target.value)}
         />
@@ -335,6 +433,7 @@ export function SessionExperienceForm({
         <span>10. What was difficult today?</span>
         <textarea
           rows={2}
+          maxLength={NOTE_MAX}
           value={form.was_difficult ?? ''}
           onChange={(e) => set('was_difficult', e.target.value)}
         />
@@ -350,6 +449,7 @@ export function SessionExperienceForm({
         <span>11. Anything different from the last session?</span>
         <textarea
           rows={2}
+          maxLength={NOTE_MAX}
           value={form.different_from_last ?? ''}
           onChange={(e) => set('different_from_last', e.target.value)}
         />
@@ -368,6 +468,7 @@ export function SessionExperienceForm({
           <span>Why did it stop?</span>
           <textarea
             rows={2}
+            maxLength={STOP_REASON_MAX}
             value={form.stop_reason ?? ''}
             onChange={(e) => set('stop_reason', e.target.value)}
           />
@@ -380,31 +481,52 @@ export function SessionExperienceForm({
           checked={form.is_second_rating ?? false}
           onChange={(e) => {
             set('is_second_rating', e.target.checked)
-            if (!e.target.checked) set('rater_id', '')
+            if (!e.target.checked) {
+              set('rater_id', '')
+              set('session_ordinal', undefined)
+            }
           }}
         />
         <span>This is an independent second rating (reliability subsample)</span>
       </label>
       {form.is_second_rating && (
-        <label className="field">
-          <span>Your rater id</span>
-          <input
-            value={form.rater_id ?? ''}
-            onChange={(e) => set('rater_id', e.target.value)}
-            placeholder="e.g. coder-2"
-          />
-        </label>
+        <>
+          <label className="field">
+            <span>Your rater id</span>
+            <input
+              value={form.rater_id ?? ''}
+              maxLength={RATER_ID_MAX}
+              onChange={(e) => set('rater_id', e.target.value)}
+              placeholder="e.g. coder-2"
+            />
+          </label>
+          <label className="field sx-date">
+            <span>Which session of that day?</span>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={SESSIONS_A_DAY_MAX}
+              value={form.session_ordinal ?? 1}
+              onChange={(e) => {
+                const n = Math.round(Number(e.target.value)) || 1
+                set('session_ordinal', Math.min(SESSIONS_A_DAY_MAX, Math.max(1, n)))
+              }}
+            />
+          </label>
+        </>
       )}
 
       <div className="rc-actions">
-        <button className="rc-btn go" type="button" disabled={saving} onClick={() => void save()}>
+        <button className="rc-btn go" type="button" disabled={saving || raterMissing} onClick={() => void save()}>
           {saving ? 'Saving…' : 'Save record'}
         </button>
         <button className="rc-btn" type="button" onClick={() => setOpen(false)}>
           Close
         </button>
       </div>
-      {result && <p className="rc-note">{result}</p>}
+      {raterMissing && <p className="rc-note">Enter your rater id to save a second rating.</p>}
+      {result && <p className="rc-note" role="status">{result}</p>}
     </section>
   )
 }

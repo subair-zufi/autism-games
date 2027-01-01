@@ -3,7 +3,8 @@ import {
   clearQueue,
   enqueue,
   flush,
-  flushOnReconnect,
+  refused,
+  requeueRefused,
   pending,
   pendingCount,
   resetFlushState,
@@ -80,20 +81,7 @@ describe('writeQueue', () => {
     expect(pending().map((e) => e.key).sort()).toEqual(['k1', 'k2'])
   })
 
-  it('flushes again when the connection comes back', async () => {
-    const run = vi.fn().mockResolvedValue(1)
-    const stop = flushOnReconnect(run)
-
-    expect(run).toHaveBeenCalledTimes(1) // immediately, on mount
-    window.dispatchEvent(new Event('online'))
-    expect(run).toHaveBeenCalledTimes(2)
-
-    stop()
-    window.dispatchEvent(new Event('online'))
-    expect(run).toHaveBeenCalledTimes(2) // torn down
-  })
-
-  it('drops a write the server refused for good, so the rest can go', async () => {
+  it('sets aside a write the server refused for good, so the rest can go', async () => {
     enqueue('bad', '/api/events', { n: 1 })
     enqueue('good', '/api/events', { n: 2 })
     const send = vi
@@ -103,8 +91,31 @@ describe('writeQueue', () => {
 
     const sent = await flush(send, (err) => (err as Error).message === '404')
 
-    expect(sent).toBe(2) // the refused one is counted as dealt with, not stuck
+    expect(sent).toBe(1) // the refused one was not sent, and is not counted as if it was
     expect(pendingCount()).toBe(0)
+    expect(refused()).toMatchObject([{ key: 'bad', error: '404', body: { n: 1 } }])
+
+    // it can be tried again, ahead of anything newer
+    enqueue('later', '/api/events', { n: 3 })
+    expect(requeueRefused()).toBe(1)
+    expect(pending().map((e) => e.key)).toEqual(['bad', 'later'])
+    expect(refused()).toEqual([])
+  })
+
+  it('a corrected copy replaces the one that was refused', async () => {
+    enqueue('ux', '/api/session-experience', { note: 'too long' })
+    await flush(vi.fn().mockRejectedValue(new Error('422')), () => true)
+    enqueue('ux', '/api/session-experience', { note: 'ok' })
+    expect(refused()).toEqual([])
+    expect(pending()).toHaveLength(1)
+  })
+
+  it('leaves another account’s writes where they are', async () => {
+    enqueue('theirs', '/api/events', {}, 'trainer-a')
+    enqueue('mine', '/api/events', {}, 'trainer-b')
+    const sent = await flush(vi.fn().mockResolvedValue({}), undefined, (e) => e.owner === 'trainer-b')
+    expect(sent).toBe(1)
+    expect(pending().map((e) => e.key)).toEqual(['theirs'])
   })
 
   it('keeps a transient failure queued even when a permanence check is given', async () => {

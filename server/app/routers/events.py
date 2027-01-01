@@ -1,9 +1,12 @@
 """Analytics event recording. Every step is stored — but only for logged-in players."""
+import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..clock import server_time_of
 from ..database import get_db
 from ..deps import get_current_user
 from ..models import GameEvent, GameSession, User
@@ -20,7 +23,21 @@ from .students import resolve_owned_student
 router = APIRouter(prefix="/api", tags=["events"])
 
 
+def _existing_event(db: Session, user: User, event_id: uuid.UUID | None) -> GameEvent | None:
+    """The event already stored under a client-minted id, if this is a re-send."""
+    if event_id is None:
+        return None
+    event = db.get(GameEvent, event_id)
+    if event is not None and event.user_id != user.id:
+        # Reported as absent, as for sessions: ids must not be probeable.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found.")
+    return event
+
+
 def _persist_event(db: Session, user: User, data: EventCreate) -> GameEvent:
+    existing = _existing_event(db, user, data.id)
+    if existing is not None:
+        return existing
     if data.session_id is not None:
         session = db.get(GameSession, data.session_id)
         if session is None or session.user_id != user.id:
@@ -40,7 +57,10 @@ def _persist_event(db: Session, user: User, data: EventCreate) -> GameEvent:
         score=data.score,
         payload=data.payload,
         client_timestamp=data.client_timestamp,
+        occurred_at=server_time_of(data.client_timestamp, data.sent_at),
     )
+    if data.id is not None:
+        event.id = data.id
     db.add(event)
     return event
 
@@ -78,6 +98,9 @@ def start_session(
     # an explicit None).
     if data.id is not None:
         session.id = data.id
+    started_at = server_time_of(data.started_at, data.sent_at)
+    if started_at is not None:
+        session.started_at = started_at
     db.add(session)
     db.commit()
     db.refresh(session)
@@ -94,7 +117,8 @@ def end_session(
     session = db.get(GameSession, session_id)
     if session is None or session.user_id != user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
-    session.ended_at = datetime.now(timezone.utc)
+    # When play stopped, not when the news arrived.
+    session.ended_at = server_time_of(data.ended_at, data.sent_at) or datetime.now(timezone.utc)
     if data.final_score is not None:
         session.final_score = data.final_score
     db.commit()
@@ -110,7 +134,14 @@ def record_event(
 ) -> EventPublic:
     """Record a single game step. Requires a valid player token."""
     event = _persist_event(db, user, data)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # The same step twice at the same moment: the other copy got in first.
+        db.rollback()
+        event = _existing_event(db, user, data.id)
+        if event is None:
+            raise
     db.refresh(event)
     return EventPublic.model_validate(event)
 
@@ -122,7 +153,12 @@ def record_events_batch(
     user: User = Depends(get_current_user),
 ) -> dict[str, int]:
     """Record many steps at once (useful for buffered/offline play)."""
+    seen: set[uuid.UUID] = set()
     for item in data.events:
+        if item.id is not None:
+            if item.id in seen:
+                continue
+            seen.add(item.id)
         _persist_event(db, user, item)
     db.commit()
     return {"recorded": len(data.events)}

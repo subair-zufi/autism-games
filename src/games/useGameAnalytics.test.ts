@@ -157,4 +157,76 @@ describe('useGameAnalytics', () => {
     expect((analytics.recordStep as any).mock.calls[0][2]).toMatchObject({ difficulty: 'hard' })
     useSettings.getState().setDifficulty('football360', 'easy')
   })
+
+  describe('where a session begins and ends', () => {
+    const steps = () =>
+      (analytics.recordStep as any).mock.calls.map((c: any[]) => [c[1], c[3].sessionId, c[3].stepIndex])
+
+    beforeEach(() => {
+      let n = 0
+      ;(analytics.startSession as any).mockImplementation(async () => `s${++n}`)
+      ;(analytics as any).activeStudentId = 'ada'
+    })
+
+    it('opens the session when play starts, before the child does anything', async () => {
+      const { result } = renderHook(() => useGameAnalytics('park360'))
+      await act(async () => { result.current.resetSession() })
+      expect(steps()).toEqual([['game_start', 's1', 0]])
+    })
+
+    it('does not split the next game when Play again is pressed during a slow upload', async () => {
+      let finishUpload: () => void = () => {}
+      ;(analytics.endSession as any).mockImplementationOnce(
+        () => new Promise<void>((r) => { finishUpload = r }),
+      )
+      const { result } = renderHook(() => useGameAnalytics('park360'))
+      await act(async () => { result.current.resetSession() })
+      await act(async () => { result.current.finishGame(3) })
+      await act(async () => { result.current.resetSession() })
+      await act(async () => { result.current.recordStep('share') })
+      await act(async () => { finishUpload() })
+      await act(async () => { result.current.recordStep('share') })
+      expect(steps()).toEqual([
+        ['game_start', 's1', 0], ['game_over', 's1', 1],
+        ['game_start', 's2', 0], ['share', 's2', 1], ['share', 's2', 2],
+      ])
+      expect(analytics.startSession).toHaveBeenCalledTimes(2)
+    })
+
+    it('closes a game that is left part-way, and marks it as quit', async () => {
+      const { result, unmount } = renderHook(() => useGameAnalytics('park360'))
+      await act(async () => { result.current.resetSession() })
+      await act(async () => { unmount() })
+      expect((analytics.recordStep as any).mock.calls[1].slice(1, 3)).toMatchObject(['game_quit', { reason: 'left_game' }])
+      expect(analytics.endSession).toHaveBeenCalledWith('s1', undefined)
+    })
+
+    it('does not quit a game that already finished', async () => {
+      const { result, unmount } = renderHook(() => useGameAnalytics('park360'))
+      await act(async () => { result.current.resetSession() })
+      await act(async () => { result.current.finishGame(3) })
+      await act(async () => { unmount() })
+      expect(steps().map((s: any[]) => s[0])).toEqual(['game_start', 'game_over'])
+      expect(analytics.endSession).toHaveBeenCalledTimes(1)
+    })
+
+    it('never files one child’s steps in another child’s session', async () => {
+      const { result } = renderHook(() => useGameAnalytics('park360'))
+      await act(async () => { result.current.resetSession() })
+      ;(analytics as any).activeStudentId = 'bea'
+      await act(async () => { result.current.recordStep('share') })
+      const calls = (analytics.recordStep as any).mock.calls.map((c: any[]) => [c[1], c[3].sessionId, c[3].studentId])
+      expect(calls).toEqual([
+        ['game_start', 's1', 'ada'], ['game_quit', 's1', 'ada'], ['share', 's2', 'bea'],
+      ])
+    })
+
+    it('tags steps with the level, language, sound and build', async () => {
+      const { result } = renderHook(() => useGameAnalytics('park360'))
+      await act(async () => { result.current.finishGame(3) })
+      expect((analytics.recordStep as any).mock.calls[0][2]).toMatchObject({
+        difficulty: 'easy', language: 'en', voiceOn: true, soundOn: true, volume: 1, appBuild: expect.any(String),
+      })
+    })
+  })
 })

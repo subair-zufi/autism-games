@@ -3,7 +3,31 @@ import { persist } from 'zustand/middleware'
 import type { Difficulty, DwellProfile, GameId, InputMethod, PlayMode } from '../types'
 import type { Lang } from '../i18n/strings'
 
+/**
+ * The settings that belong to the child rather than to the headset.
+ *
+ * All of these were per device, so the second child of the day inherited the
+ * first one's level, gaze tuning and volume, and never got the practice round,
+ * because somebody else had already done it. Language, voice and sounds stay with
+ * the device: those are the site's choice and are the same for everyone there.
+ */
+export interface ChildSettings {
+  difficulty: Record<GameId, Difficulty>
+  inputMethod: InputMethod
+  dwellProfile: DwellProfile
+  vrPracticeDone: boolean
+  volume: number
+}
+
+/** Key in `childSettings` for play with no participant selected. */
+const NOBODY = ''
+
 interface SettingsState {
+  /** Everyone's settings but the current child's, which are the live ones below. */
+  childSettings: Record<string, ChildSettings>
+  /** Whose settings the live ones are. Undefined on a device that has not picked
+   *  anyone since this was introduced. */
+  settingsFor: string | undefined
   voiceOn: boolean
   soundOn: boolean
   /**
@@ -41,7 +65,7 @@ interface SettingsState {
   // Whether the child has completed the one-time shared VR/360 practice
   // scene (look-around + tap gesture) — every 360 game checks this before its
   // very first real session so headset novelty isn't confounded with the
-  // skill being measured (review U2). True forever once done.
+  // skill being measured (review U2). Kept per child, once done.
   vrPracticeDone: boolean
   setVoiceOn: (v: boolean) => void
   setSoundOn: (v: boolean) => void
@@ -52,6 +76,8 @@ interface SettingsState {
   setInputMethod: (m: InputMethod) => void
   setDwellProfile: (p: DwellProfile) => void
   setVrPracticeDone: (v: boolean) => void
+  /** Put the current child's settings away and bring out this one's. */
+  switchChild: (studentId: string | null) => void
 }
 
 /** Keep a level in range, and treat junk (NaN, a string from an older console)
@@ -84,22 +110,57 @@ const DWELL_PROFILE_IDS: ReadonlySet<string> = new Set<DwellProfile>([
   'high-support',
 ])
 
+const EASY_EVERYWHERE: Record<GameId, Difficulty> = { emotionrecognition: 'easy', emotionrecognition360: 'easy', blocks: 'easy', playroom360: 'easy', rollback: 'easy', football360: 'easy', museum: 'easy', museum360: 'easy', identifyemotions: 'easy', identifyemotions360: 'easy', calmcrew: 'easy', discovery: 'easy', park360: 'easy' }
+
+/** Where every child starts. */
+const NEW_CHILD: ChildSettings = {
+  difficulty: EASY_EVERYWHERE,
+  // gaze by default: nothing to hold, which is the point of the whole feature
+  inputMethod: 'dwell',
+  // the tuning every child played before the profile existed, so an
+  // unchanged setup keeps behaving exactly as it did
+  dwellProfile: 'standard',
+  vrPracticeDone: false,
+  // full, which is how every session before this setting existed played
+  volume: 1,
+}
+
+/** Saved settings, made safe for this build. A headset can be carrying values an
+ *  older or newer one wrote. */
+function cleanChild(p: Partial<ChildSettings> | undefined, fallback: ChildSettings): ChildSettings {
+  return {
+    // Deep-merge so saved state from an older version (missing newer game
+    // keys) still gets defaults for every game — otherwise a stale store
+    // would leave e.g. difficulty.museum undefined and crash that game.
+    difficulty: { ...fallback.difficulty, ...(p?.difficulty ?? {}) },
+    // 'poke' (bare-hand poke of an in-reach pad) was removed after Quest
+    // testing. Devices that ran that build still have it persisted, and
+    // it would otherwise leave them with no working selection at all.
+    inputMethod:
+      p?.inputMethod === 'dwell' || p?.inputMethod === 'controller' ? p.inputMethod : fallback.inputMethod,
+    // a headset carrying a value this build doesn't know would otherwise
+    // index DWELL_PROFILES to undefined and leave the child unable to
+    // select at all
+    dwellProfile: DWELL_PROFILE_IDS.has(p?.dwellProfile as string)
+      ? (p!.dwellProfile as DwellProfile)
+      : fallback.dwellProfile,
+    vrPracticeDone: p?.vrPracticeDone ?? fallback.vrPracticeDone,
+    // a headset carrying a junk level would otherwise multiply every
+    // gain by NaN and leave the child with no sound at all
+    volume: clampVolume(p?.volume, fallback.volume),
+  }
+}
+
 export const useSettings = create<SettingsState>()(
   persist(
     (set) => ({
+      ...NEW_CHILD,
+      childSettings: {},
+      settingsFor: undefined,
       voiceOn: true,
       soundOn: true,
-      // full, which is how every session before this setting existed played
-      volume: 1,
       language: 'en',
-      difficulty: { emotionrecognition: 'easy', emotionrecognition360: 'easy', blocks: 'easy', playroom360: 'easy', rollback: 'easy', football360: 'easy', museum: 'easy', museum360: 'easy', identifyemotions: 'easy', identifyemotions360: 'easy', calmcrew: 'easy', discovery: 'easy', park360: 'easy' },
       playMode: 'desktop',
-      // gaze by default: nothing to hold, which is the point of the whole feature
-      inputMethod: 'dwell',
-      // the tuning every child played before the profile existed, so an
-      // unchanged setup keeps behaving exactly as it did
-      dwellProfile: 'standard',
-      vrPracticeDone: false,
       setVoiceOn: (voiceOn) => set({ voiceOn }),
       setSoundOn: (soundOn) => set({ soundOn }),
       setVolume: (v) => set({ volume: clampVolume(v) }),
@@ -110,35 +171,29 @@ export const useSettings = create<SettingsState>()(
       setInputMethod: (inputMethod) => set({ inputMethod }),
       setDwellProfile: (dwellProfile) => set({ dwellProfile }),
       setVrPracticeDone: (vrPracticeDone) => set({ vrPracticeDone }),
+      switchChild: (studentId) =>
+        set((s) => {
+          const key = studentId ?? NOBODY
+          if (key === s.settingsFor) return s
+          // First run since settings became per child: what the device holds was
+          // set up for whoever is selected on it right now.
+          if (s.settingsFor === undefined) return { settingsFor: key }
+          const { difficulty, inputMethod, dwellProfile, vrPracticeDone, volume } = s
+          return {
+            settingsFor: key,
+            childSettings: {
+              ...s.childSettings,
+              [s.settingsFor]: { difficulty, inputMethod, dwellProfile, vrPracticeDone, volume },
+            },
+            ...cleanChild(s.childSettings[key], NEW_CHILD),
+          }
+        }),
     }),
     {
       name: 'autism-settings',
-      // Deep-merge so saved state from an older version (missing newer game
-      // keys) still gets defaults for every game — otherwise a stale store
-      // would leave e.g. difficulty.museum undefined and crash that game.
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<SettingsState>
-        return {
-          ...current,
-          ...p,
-          difficulty: { ...current.difficulty, ...(p.difficulty ?? {}) },
-          // 'poke' (bare-hand poke of an in-reach pad) was removed after Quest
-          // testing. Devices that ran that build still have it persisted, and
-          // it would otherwise leave them with no working selection at all.
-          inputMethod:
-            p.inputMethod === 'dwell' || p.inputMethod === 'controller'
-              ? p.inputMethod
-              : current.inputMethod,
-          // a headset carrying a value this build doesn't know would otherwise
-          // index DWELL_PROFILES to undefined and leave the child unable to
-          // select at all
-          dwellProfile: DWELL_PROFILE_IDS.has(p.dwellProfile as string)
-            ? (p.dwellProfile as DwellProfile)
-            : current.dwellProfile,
-          // a headset carrying a junk level would otherwise multiply every
-          // gain by NaN and leave the child with no sound at all
-          volume: clampVolume(p.volume, current.volume),
-        }
+        return { ...current, ...p, ...cleanChild(p, current) }
       },
     },
   ),

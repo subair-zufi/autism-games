@@ -7,10 +7,15 @@ import {
   type Student,
   type StudentInput,
 } from '../services/analytics'
+import { onLoginExpiry } from '../services/loginExpiry'
+import { useSettings } from './settings'
 
 interface AuthState {
   user: PlayerUser | null
   isLoggedIn: boolean
+  /** The server stopped accepting this login while the app was open. Nothing is
+   *  cleared: play carries on and is sent once the trainer signs in again. */
+  loginExpired: boolean
   status: 'idle' | 'loading' | 'error'
   error: string | null
   students: Student[]
@@ -35,6 +40,7 @@ interface AuthState {
 export const useAuth = create<AuthState>()((set, get) => ({
   user: null,
   isLoggedIn: analytics.isLoggedIn,
+  loginExpired: false,
   status: 'idle',
   error: null,
   students: [],
@@ -42,16 +48,25 @@ export const useAuth = create<AuthState>()((set, get) => ({
 
   hydrate: async () => {
     if (!analytics.isLoggedIn) return
-    const user = await analytics.me()
+    let user: PlayerUser | null
+    try {
+      user = await analytics.me()
+    } catch {
+      // The server cannot be reached, which says nothing about the login. App.tsx
+      // tries again when the connection is back.
+      return
+    }
     set({ user, isLoggedIn: !!user })
-    if (user) await get().loadStudents()
+    if (!user) return
+    void analytics.renewLogin()
+    await get().loadStudents().catch(() => {})
   },
 
   signup: async (input) => {
     set({ status: 'loading', error: null })
     try {
       const res = await analytics.signup(input)
-      set({ user: res.user, isLoggedIn: true, status: 'idle' })
+      set({ user: res.user, isLoggedIn: true, loginExpired: false, status: 'idle' })
       await get().loadStudents()
       return { ok: true, created: res.created }
     } catch (err) {
@@ -64,7 +79,9 @@ export const useAuth = create<AuthState>()((set, get) => ({
     set({ status: 'loading', error: null })
     try {
       const res = await analytics.login(email, password)
-      set({ user: res.user, isLoggedIn: true, status: 'idle' })
+      set({ user: res.user, isLoggedIn: true, loginExpired: false, status: 'idle' })
+      // Send what was recorded while the login was expired.
+      void analytics.flushPendingWrites()
       await get().loadStudents()
       return true
     } catch (err) {
@@ -90,6 +107,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
     set({
       user: null,
       isLoggedIn: false,
+      loginExpired: false,
       status: 'idle',
       error: null,
       students: [],
@@ -133,3 +151,12 @@ export const useAuth = create<AuthState>()((set, get) => ({
     set({ activeStudentId: id })
   },
 }))
+
+onLoginExpiry((loginExpired) => useAuth.setState({ loginExpired }))
+
+// Each child has their own level, gaze tuning, volume and practice round. Done by
+// watching the store because a child is selected from half a dozen places.
+useSettings.getState().switchChild(useAuth.getState().activeStudentId)
+useAuth.subscribe((s, before) => {
+  if (s.activeStudentId !== before.activeStudentId) useSettings.getState().switchChild(s.activeStudentId)
+})

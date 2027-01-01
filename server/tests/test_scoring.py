@@ -5,6 +5,8 @@ Pure — no database or app settings required, so these always run.
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
+import pytest
+
 from app import scoring
 
 T0 = datetime(2026, 1, 1, 12, 0, 0)
@@ -543,3 +545,83 @@ def test_raw_payload_columns_unions_all_keys_unfiltered():
     cols = scoring.raw_payload_columns(evs)
     # sorted union across every event type and game, nothing dropped
     assert cols == ["correct", "cue", "latencyMs", "level", "partner", "visibleCount"]
+
+
+# --- fixes made before data collection (2027-01) --------------------------------
+
+
+def _rally(i, correct, first=True, offset=0, **extra):
+    return ev("football360", "roll_return",
+              {"correct": correct, "firstAttempt": first, "cue": "verbal", "rally": i, **extra}, offset=offset)
+
+
+def _early(i, offset=0):
+    return ev("football360", "premature_roll", {"cue": "verbal", "rally": i}, offset=offset)
+
+
+def test_football_counts_a_rally_that_was_never_returned():
+    # Four good returns, then three slips in the fifth rally. This used to be 100.
+    evs = [_rally(i, True, offset=i) for i in range(4)] + [_early(4, offset=4 + i) for i in range(3)]
+    g = scoring.score_game("football360", evs)
+    assert (g.n_trials, g.score) == (5, 80.0)
+
+
+def test_football_scores_a_child_who_only_made_errors():
+    g = scoring.score_game("football360", [_early(0), _early(0, 1), _early(0, 2)])
+    assert (g.n_trials, g.score, g.median_latency_ms) == (1, 0.0, None)
+
+
+def test_football_counts_a_rally_once_when_it_is_returned_after_slips():
+    evs = [_early(0), _rally(0, False, offset=1), _rally(0, True, first=False, offset=2, latencyMs=900)]
+    g = scoring.score_game("football360", evs)
+    assert (g.n_trials, g.score, g.median_latency_ms) == (1, 0.0, 900)
+
+
+def test_football_keeps_the_same_rally_of_two_sessions_apart():
+    a, b = _early(0), _rally(0, True, offset=5)
+    b.session_id = "s2"
+    assert scoring.score_game("football360", [a, b]).n_trials == 2
+
+
+def test_football_cue_with_no_pass_is_not_a_trial():
+    evs = [ev("football360", "cue_ready", {"cue": "verbal", "rally": 0})]
+    assert scoring.score_game("football360", evs).n_trials == 0
+
+
+def test_playroom_latency_is_reported_without_changing_the_waiting_score():
+    evs = [
+        ev("playroom360", "turn_start", {"expects": "place_block"}),
+        ev("playroom360", "no_response", {"expects": "place_block"}, offset=1),
+        ev("playroom360", "place_block", {"latencyMs": 30000}, offset=2),
+        ev("playroom360", "hand_off", {"latencyMs": 2000}, offset=3),
+        ev("playroom360", "impatient_tap", {"latencyMs": 5}, offset=4),
+    ]
+    g = scoring.score_game("playroom360", evs)
+    assert (g.n_trials, g.median_latency_ms) == (3, 16000)
+    assert g.score == pytest.approx(66.7)
+
+
+def test_a_zero_is_a_score_and_not_a_blank():
+    p = scoring.score_participant([_early(0), _early(0, 1)])
+    assert p.composite == 0.0
+    assert p.composite_delta == 0.0
+
+
+def test_time_and_order_come_from_when_it_happened_not_when_it_arrived():
+    # The first session was held on the device and uploaded after the second.
+    first = answers("emotionrecognition", 0, 3)
+    second = answers("emotionrecognition", 3, 3)
+    for i, e in enumerate(first):
+        e.session_id, e.occurred_at, e.created_at = "held", T0 - timedelta(days=1), T0 + timedelta(days=1)
+    for e in second:
+        e.session_id = "live"
+    g = scoring.score_game("emotionrecognition", second + first)
+    assert (g.baseline_score, g.latest_score) == (0.0, 100.0)
+
+
+def test_step_number_settles_the_order_when_the_clock_cannot():
+    share = ev("park360", "share", {"correct": True, "latencyMs": 500})
+    timeout = ev("park360", "no_share", {"correct": False})
+    share.step_index, timeout.step_index = 2, 1  # same timestamp, timeout first
+    g = scoring.score_game("park360", [share, timeout])
+    assert (g.n_trials, g.score) == (1, 0.0)

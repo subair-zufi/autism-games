@@ -111,10 +111,6 @@ const MESSAGES = {
     en: 'You passed it back every time! What great teamwork!',
     ml: 'എല്ലാ തവണയും നന്നായി പാസ് ചെയ്തു! ഒരുമിച്ച് കളിച്ചത് നല്ല രസായി!',
   },
-  sayLose: {
-    en: 'Good try! Waiting is hard — you did really well.',
-    ml: 'കൊള്ളാം, നല്ല ശ്രമം! കാത്തിരിക്കുന്നത് പ്രയാസാ, പക്ഷേ നീ നന്നായി ചെയ്തു!',
-  },
 
   // --- level-picker captions ---------------------------------------------------
   // Surface the cue-fading ladder on the picker, like the other 360 games:
@@ -130,7 +126,6 @@ const MESSAGES = {
 
   // --- game-over -------------------------------------------------------------
   overWin: { en: 'Great teamwork!', ml: 'നന്നായി കളിച്ചു!' },
-  overTry: { en: 'Good try!', ml: 'നല്ല ശ്രമം!' },
 } satisfies Record<string, Entry>
 
 export type Football360MessageKey = keyof typeof MESSAGES

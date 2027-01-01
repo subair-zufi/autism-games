@@ -135,6 +135,23 @@ def _sid(e: EventLike) -> str | None:
     return str(e.session_id) if e.session_id is not None else None
 
 
+def _when(e: EventLike) -> datetime:
+    """When the step happened, which for one that waited on the device for a
+    connection is not when it arrived (``created_at``)."""
+    return getattr(e, "occurred_at", None) or e.created_at
+
+
+def _in_order(events: Iterable[EventLike]) -> list[EventLike]:
+    """Events session by session, in the order they were played. The step number
+    decides where there is one; the clock only for older rows without it."""
+
+    def key(e: EventLike) -> tuple:
+        step = getattr(e, "step_index", None)
+        return (str(_sid(e)), -1 if step is None else step, _when(e))
+
+    return sorted(events, key=key)
+
+
 def _is_true(v: object) -> bool:
     return v is True
 
@@ -144,6 +161,20 @@ def _level(p: dict) -> str:
     (the 360 copies record the same easy/medium/hard tier under that name), so a
     VR build reads the same chance table as its flat original."""
     return str(p.get("level", p.get("difficulty", "easy")))
+
+
+#: Every event type a trial can come from. A query that pre-filters events must
+#: use this list, or it scores differently from one that does not.
+SCORING_EVENT_TYPES = (
+    "answer",
+    "roll_return",
+    "premature_roll",
+    "place_block",
+    "hand_off",
+    "impatient_tap",
+    "share",
+    "no_share",
+)
 
 
 # --- Per-game trial extraction ------------------------------------------------
@@ -167,7 +198,7 @@ def _quiz_trials(events: Iterable[EventLike], chance_by_level: dict[str, float])
                 chance=chance_by_level.get(level, 1 / 3),
                 latency_ms=_int_or_none(p.get("latencyMs")),
                 session_id=_sid(e),
-                ts=e.created_at,
+                ts=_when(e),
                 payload=p,
             )
         )
@@ -190,7 +221,7 @@ def _clips_trials(events: Iterable[EventLike]) -> list[Trial]:
                 chance=CLIPS_CHANCE.get(level, 1 / 3),
                 latency_ms=_int_or_none(p.get("latencyMs")),
                 session_id=_sid(e),
-                ts=e.created_at,
+                ts=_when(e),
                 payload=p,
             )
         )
@@ -212,7 +243,7 @@ def _payload_chance_trials(events: Iterable[EventLike]) -> list[Trial]:
                 chance=_float_or(p.get("chance"), 0.5),
                 latency_ms=_int_or_none(p.get("latencyMs")),
                 session_id=_sid(e),
-                ts=e.created_at,
+                ts=_when(e),
                 payload=p,
             )
         )
@@ -238,7 +269,7 @@ def _pointing_trials(events: Iterable[EventLike], chance_of) -> list[Trial]:
                 chance=chance_of(p),
                 latency_ms=_int_or_none(p.get("latencyMs")),
                 session_id=_sid(e),
-                ts=e.created_at,
+                ts=_when(e),
                 payload=p,
             )
         )
@@ -246,27 +277,43 @@ def _pointing_trials(events: Iterable[EventLike], chance_of) -> list[Trial]:
 
 
 def _rollback_trials(events: Iterable[EventLike]) -> list[Trial]:
-    """Roll-Back: each rally ends on a correct return; first-attempt success iff
-    that return carries ``firstAttempt``. Chance is 1/partners (from the cue)."""
+    """Roll-Back: one trial per rally, a success iff the ball was returned to the
+    right partner with no slip before it (``firstAttempt``). Chance is 1/partners
+    (from the cue).
+
+    A rally normally ends on a correct return, and that event is the trial. One
+    that had a slip — a pass before the partner was ready, or to the wrong one —
+    and was never returned is a first-attempt miss too. Those used to be dropped,
+    so the children who struggled most looked best: four good returns and then
+    three errors in the fifth rally scored 100%, and a child who only ever made
+    errors had no score at all. A rally with a cue and no pass at all is still not
+    a trial: nothing was attempted.
+    """
     out: list[Trial] = []
-    for e in events:
-        if e.event_type != "roll_return":
-            continue
-        p = _p(e)
-        if not _is_true(p.get("correct")):
-            continue
-        partners = ROLLBACK_CUE_PARTNERS.get(str(p.get("cue")), 1)
-        out.append(
-            Trial(
-                correct=_is_true(p.get("firstAttempt")),
-                chance=(1 / partners) if partners > 1 else 0.0,
-                latency_ms=_int_or_none(p.get("latencyMs")),
-                session_id=_sid(e),
-                ts=e.created_at,
-                payload=p,
-            )
+    slips: dict[tuple, EventLike] = {}  # (session, rally) -> its first slip
+
+    def _trial(e: EventLike, correct: bool, latency_ms: int | None) -> Trial:
+        partners = ROLLBACK_CUE_PARTNERS.get(str(_p(e).get("cue")), 1)
+        return Trial(
+            correct=correct,
+            chance=(1 / partners) if partners > 1 else 0.0,
+            latency_ms=latency_ms,
+            session_id=_sid(e),
+            ts=_when(e),
+            payload=_p(e),
         )
-    return out
+
+    for e in _in_order(events):
+        p = _p(e)
+        rally = (_sid(e), p.get("rally"))
+        if e.event_type == "roll_return" and _is_true(p.get("correct")):
+            slips.pop(rally, None)
+            out.append(_trial(e, _is_true(p.get("firstAttempt")), _int_or_none(p.get("latencyMs"))))
+        elif e.event_type in ("roll_return", "premature_roll"):
+            slips.setdefault(rally, e)
+    # never returned, so there is no response latency to speak of
+    out.extend(_trial(e, False, None) for e in slips.values())
+    return sorted(out, key=lambda t: t.ts)
 
 
 def _discovery_trials(events: Iterable[EventLike]) -> list[Trial]:
@@ -292,7 +339,7 @@ def _discovery_trials(events: Iterable[EventLike]) -> list[Trial]:
     share (session abandoned) stands on its own as the failure it was.
 
     Sorted here rather than trusting the caller: pairing a timeout with the
-    share that closes it is the only order-dependent rule in this module.
+    share that closes it depends on the order.
     """
     out: list[Trial] = []
     pending: dict[str | None, EventLike] = {}  # session -> unclosed timeout
@@ -303,11 +350,11 @@ def _discovery_trials(events: Iterable[EventLike]) -> list[Trial]:
             chance=0.0,
             latency_ms=None,  # a round that timed out has no initiation latency
             session_id=_sid(e),
-            ts=e.created_at,
+            ts=_when(e),
             payload=_p(e),
         )
 
-    for e in sorted(events, key=lambda x: (str(_sid(x)), x.created_at)):
+    for e in _in_order(events):
         if e.event_type == "no_share":
             sid = _sid(e)
             # A round only advances by being completed, so a session can never
@@ -335,7 +382,7 @@ def _discovery_trials(events: Iterable[EventLike]) -> list[Trial]:
                 chance=0.0,
                 latency_ms=_int_or_none(p.get("latencyMs")),
                 session_id=_sid(e),
-                ts=e.created_at,
+                ts=_when(e),
                 payload=p,
             )
         )
@@ -357,6 +404,10 @@ def _blocks_trials(events: Iterable[EventLike]) -> list[Trial]:
     twenty. Both games emit ``hand_off``, so this reads the same on the flat
     original and on Playroom 360 — and it is the reciprocal half of the
     exchange Playroom 360 was built to add.
+
+    ``turn_start`` and ``no_response`` (Playroom 360) are deliberately not trials:
+    this score is about waiting, and a child who is slow to act did wait. They are
+    in the raw export for anyone measuring initiation.
     """
     out: list[Trial] = []
     for e in events:
@@ -367,7 +418,16 @@ def _blocks_trials(events: Iterable[EventLike]) -> list[Trial]:
         else:
             continue
         out.append(
-            Trial(correct=correct, chance=0.0, latency_ms=None, session_id=_sid(e), ts=e.created_at, payload=_p(e))
+            Trial(
+                correct=correct,
+                chance=0.0,
+                # How long the child took once it was theirs to act. Only a turn
+                # taken has one: an impatient tap is early, not fast.
+                latency_ms=_int_or_none(_p(e).get("latencyMs")) if correct else None,
+                session_id=_sid(e),
+                ts=_when(e),
+                payload=_p(e),
+            )
         )
     return out
 
@@ -599,14 +659,14 @@ def score_participant(events: Iterable[EventLike]) -> ParticipantScores:
                 skill=skill,
                 label=SKILL_LABELS[skill],
                 score=_mean([g.score for g in scored]) if scored else None,
-                delta=_mean([g.delta for g in scored if g.delta is not None]) or None,
+                delta=_mean([g.delta for g in scored if g.delta is not None]),
                 n_games=len(scored),
                 games=gs,
             )
         )
 
-    composite = _mean([s.score for s in skills if s.score is not None]) or None
-    composite_delta = _mean([s.delta for s in skills if s.delta is not None]) or None
+    composite = _mean([s.score for s in skills if s.score is not None])
+    composite_delta = _mean([s.delta for s in skills if s.delta is not None])
     n_trials = sum(g.n_trials for g in game_scores.values())
     return ParticipantScores(
         composite=composite,
@@ -662,6 +722,9 @@ RAW_PAYLOAD_ORDER = (
     # bookkeeping
     "round", "slot", "count", "target", "method", "source", "kind", "clip",
     "freezeKind", "errorType", "during",
+    # added 2027-01, after the columns above were already in use
+    "language", "voiceOn", "soundOn", "volume", "appBuild",
+    "expects", "reason", "rally", "initiate", "result",
 )
 
 
@@ -822,8 +885,8 @@ class DoseSummary:
 
 def dose_summary(spans: Iterable[tuple[datetime, datetime | None]]) -> DoseSummary:
     """Reduce a participant's ``(started_at, ended_at)`` session spans for one
-    game to dose metrics. ``ended_at`` may be None (session never closed); those
-    sessions still count toward ``n_sessions`` but contribute no minutes."""
+    game to dose metrics. ``ended_at`` may be None (never closed, and nothing
+    recorded to infer an end from); those sessions still count toward ``n_sessions`` but contribute no minutes."""
     spans = list(spans)
     starts = sorted(s for s, _ in spans)
     total_secs = sum((e - s).total_seconds() for s, e in spans if e is not None)

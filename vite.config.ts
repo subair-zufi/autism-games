@@ -25,7 +25,7 @@ export default defineConfig({
       srcDir: 'src',
       filename: 'sw.ts',
       injectRegister: null, // we register manually in main.tsx
-      // The ~270MB media is cached on demand by offlineCache, NOT precached
+      // The ~270MB media is cached as it is played (src/sw.ts), NOT precached
       // here — exclude it from the shell precache manifest.
       injectManifest: {
         globPatterns: ['**/*.{js,css,html,woff2,json}'],

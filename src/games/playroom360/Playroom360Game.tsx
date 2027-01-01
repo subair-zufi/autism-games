@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { GAME_LIST } from '../../types'
 import { useSettings } from '../../state/settings'
 import { useScores } from '../../state/scores'
@@ -9,7 +9,7 @@ import { WebGLGate } from '../../components/WebGLGate'
 import { praise, speakAll } from '../../services/speech'
 import { t } from '../../i18n/strings'
 import { playGentle, playSuccess } from '../../services/sounds'
-import { CONFIG, buildPlayers, makeSequence, peerBearingDeg, starsFor, type Player, type TurnSpec } from './logic'
+import { CONFIG, NO_RESPONSE_MS, buildPlayers, makeSequence, peerBearingDeg, starsFor, type Player, type TurnSpec } from './logic'
 import { useLevelProgress } from '../progression'
 import { prLine, prLines, prSpeak, type Playroom360MessageKey } from './strings'
 import { Playroom360Scene } from './Playroom360Scene'
@@ -58,8 +58,8 @@ export function Playroom360Game() {
   const [stars, setStars] = useState(0)
 
   // Speak a line in the chosen language.
-  const say = (key: Playroom360MessageKey, params?: Record<string, string>) =>
-    speakAll(prSpeak(key, lang, params))
+  const say = (key: Playroom360MessageKey, params?: Record<string, string>, onEnd?: () => void) =>
+    speakAll(prSpeak(key, lang, params), onEnd)
 
   const [phase, setPhase] = useState<'start' | 'playing' | 'over'>('start')
   const [players, setPlayers] = useState<Player[]>([])
@@ -90,6 +90,13 @@ export function Playroom360Game() {
    *  begins on the flat screen before the child is actually in the headset. */
   const [awaitingVr, setAwaitingVr] = useState(false)
 
+  /** when the current move became the child's to make — the latency zero-point */
+  const askedAt = useRef<number | null>(null)
+  /** when the spoken "your turn" finished, guarded by a token against a later
+   *  turn's utterance (as in Football 360) */
+  const promptEndAt = useRef<number | null>(null)
+  const promptTok = useRef(0)
+
   const turn = index < sequence.length ? sequence[index] : null
   const activeIndex = turn ? turn.playerIndex : -1
   const isChildTurn = turn?.kind === 'child' && !handoffTo
@@ -105,6 +112,16 @@ export function Playroom360Game() {
     () => sequence.slice(0, index).filter((t) => t.kind === 'child').length,
     [sequence, index],
   )
+
+  /** The move the child is being waited on for, if any. */
+  const expects =
+    phase !== 'playing' ? null : handoffTo ? 'hand_off' : isChildTurn ? 'place_block' : null
+  // Round and seat for the payloads. The turn counter has already moved on by the
+  // time the child passes the turn, but the hand-off still belongs to the turn they
+  // just took.
+  const actionIndex = handoffTo ? index - 1 : index
+  const round = Math.floor(actionIndex / config.players)
+  const slot = actionIndex % config.players
 
   useEffect(() => {
     void vrSupported().then(setCanVR)
@@ -194,17 +211,32 @@ export function Playroom360Game() {
     // child's turn: it used to open silently, so a child who can't read the
     // banner had no signal it was their turn. Give a clear, language-free cue —
     // a chime plus the spoken "your turn" — alongside the block's ring/arrow.
-    if (!handoffTo) {
-      playGentle()
-      say(gazeSelect ? 'promptPlaceGaze' : 'promptPlace')
-    }
-    // open a head-telemetry window (measures where they look during their own
-    // turn and the hand-off) and wait for the tap
-    beginHeadWindow()
+    playGentle()
+    const tok = ++promptTok.current
+    promptEndAt.current = null
+    say(gazeSelect ? 'promptPlaceGaze' : 'promptPlace', undefined, () => {
+      if (promptTok.current === tok) promptEndAt.current = performance.now()
+    })
   }, [index, phase, handoffTo]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // current round number (0-based) for analytics payloads
-  const round = Math.floor(index / config.players)
+  // A move has become the child's to make: placing their block, or passing the
+  // turn on. Mark the moment, start measuring where they look, and note it once if
+  // they have not moved after NO_RESPONSE_MS. Without these a child who never
+  // responded left nothing in the data to say so.
+  useEffect(() => {
+    if (!expects) return
+    askedAt.current = performance.now()
+    beginHeadWindow()
+    const move = { expects, round, slot, to: handoffTo?.id }
+    recordStep('turn_start', move)
+    const t = setTimeout(
+      () => recordStep('no_response', { ...move, timedOutAfterMs: NO_RESPONSE_MS }),
+      NO_RESPONSE_MS,
+    )
+    return () => clearTimeout(t)
+  }, [expects, index]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const msSince = (from: number | null) => (from === null ? null : Math.round(performance.now() - from))
 
   // The child placed a block by tapping their glowing block on the table.
   function succeedPlace() {
@@ -214,12 +246,26 @@ export function Playroom360Game() {
     praise()
     setCelebrating(true)
     setTimeout(() => setCelebrating(false), 1300)
-    recordStep('place_block', { round, slot: index % config.players, method: 'tap', ...headMetrics() }, { score: score + 1 })
+    recordStep(
+      'place_block',
+      {
+        round,
+        slot,
+        method: 'tap',
+        latencyMs: msSince(askedAt.current),
+        // null when the child placed it before the prompt had finished
+        latencyFromPromptEndMs: msSince(promptEndAt.current),
+        ...headMetrics(),
+      },
+      { score: score + 1 },
+    )
     // Drop the block now (it appears), then require an explicit hand-off to
-    // the next player before their turn begins — unless this was the last turn.
+    // the next player before their turn begins — unless this was the last turn, or
+    // (hard shuffles each round) the next one is the child's again: there is nobody
+    // to pass to, and waiting for it used to leave the game stuck.
     const nextTurn = sequence[index + 1] ?? null
     setIndex((i) => i + 1)
-    if (nextTurn) setHandoffTo(players[nextTurn.playerIndex])
+    if (nextTurn && nextTurn.kind === 'peer') setHandoffTo(players[nextTurn.playerIndex])
   }
 
   // Tapped the block out of turn — gently coach patience. No-fail: an impatient
@@ -252,6 +298,8 @@ export function Playroom360Game() {
     const targetBearingDeg = handoffTo.kind === 'peer' ? peerBearingDeg(toIndex, config.players) : 0
     recordStep('hand_off', {
       round,
+      slot,
+      latencyMs: msSince(askedAt.current),
       to: handoffTo.id,
       // how far the child had to turn to face the next player — the 360
       // attention-shift size, recorded like Football 360's targetBearingDeg

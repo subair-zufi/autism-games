@@ -19,12 +19,16 @@ vi.mock('../services/analytics', () => {
       signup: vi.fn(async () => ({ access_token: 't', token_type: 'bearer', created: true, user })),
       login: vi.fn(async () => ({ access_token: 't', token_type: 'bearer', created: false, user })),
       me: vi.fn(async () => null),
+      renewLogin: vi.fn(async () => {}),
+      flushPendingWrites: vi.fn(async () => 0),
       logout: vi.fn(() => { active = null }),
     },
   }
 })
 
 import { useAuth } from './auth'
+import { useSettings } from './settings'
+import { announceLoginExpiry } from '../services/loginExpiry'
 import { analytics } from '../services/analytics'
 
 describe('useAuth', () => {
@@ -67,6 +71,42 @@ describe('useAuth', () => {
     await useAuth.getState().login('a@b.com', 'secret123')
     expect(analytics.listStudents).toHaveBeenCalled()
     expect(useAuth.getState().students.map((s) => s.full_name)).toEqual(['Ada', 'Bea'])
+  })
+
+  it('a server that cannot be reached at start-up does not sign the trainer out', async () => {
+    useAuth.setState({ isLoggedIn: true })
+    ;(analytics as any).isLoggedIn = true
+    ;(analytics.me as any).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await useAuth.getState().hydrate()
+    expect(useAuth.getState().isLoggedIn).toBe(true)
+
+    await useAuth.getState().hydrate() // the server answers, and says no
+    expect(useAuth.getState().isLoggedIn).toBe(false)
+    ;(analytics as any).isLoggedIn = false
+  })
+
+  it('an expired login is flagged without clearing anything, and cleared by signing in', async () => {
+    useAuth.setState({ isLoggedIn: true, loginExpired: false, activeStudentId: 's1' })
+    announceLoginExpiry(true)
+    expect(useAuth.getState()).toMatchObject({ loginExpired: true, isLoggedIn: true, activeStudentId: 's1' })
+
+    await useAuth.getState().login('a@b.com', 'secret123')
+    expect(useAuth.getState().loginExpired).toBe(false)
+    expect(analytics.flushPendingWrites).toHaveBeenCalled()
+  })
+
+  it('brings out each child’s own settings when the child changes', () => {
+    useAuth.getState().switchStudent('s1')
+    useSettings.getState().setDifficulty('park360', 'hard')
+    useSettings.getState().setVrPracticeDone(true)
+
+    useAuth.getState().switchStudent('s2')
+    expect(useSettings.getState().difficulty.park360).toBe('easy')
+    expect(useSettings.getState().vrPracticeDone).toBe(false)
+
+    useAuth.getState().switchStudent('s1')
+    expect(useSettings.getState().difficulty.park360).toBe('hard')
+    expect(useSettings.getState().vrPracticeDone).toBe(true)
   })
 
   it('loadStudents populates the list', async () => {
