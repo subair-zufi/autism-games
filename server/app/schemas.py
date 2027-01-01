@@ -133,10 +133,16 @@ class SessionStartRequest(BaseModel):
     #: replays the whole run when the connection returns. Omit it and the
     #: server allocates one as before.
     id: uuid.UUID | None = None
+    #: When play began and when this was sent, both on the device's clock. See
+    #: app/clock.py for why it takes the two of them.
+    started_at: datetime | None = None
+    sent_at: datetime | None = None
 
 
 class SessionEndRequest(BaseModel):
     final_score: int | None = None
+    ended_at: datetime | None = None
+    sent_at: datetime | None = None
 
 
 class SessionPublic(BaseModel):
@@ -159,6 +165,10 @@ class EventCreate(BaseModel):
     session_id: uuid.UUID | None = None
     payload: dict[str, Any] | None = None
     client_timestamp: datetime | None = None
+    sent_at: datetime | None = None
+    #: Minted by the client. A step re-sent because the reply to the first attempt
+    #: was lost arrives with the same id and is stored once.
+    id: uuid.UUID | None = None
 
 
 class EventBatchCreate(BaseModel):
@@ -564,6 +574,9 @@ class SessionExperienceIn(BaseModel):
     objective most needs.
     """
 
+    #: Minted by the console, one per form filled in. It is what tells a
+    #: correction (same id) from that day's next session (new id).
+    id: uuid.UUID | None = None
     student_id: uuid.UUID
     visit_date: date
     session_ordinal: int = Field(default=1, ge=1, le=10)

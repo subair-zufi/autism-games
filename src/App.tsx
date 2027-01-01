@@ -15,9 +15,8 @@ import { GameDetail } from './pages/GameDetail'
 import { ComingSoon } from './components/ComingSoon'
 import { GAME_LIST, type GameId } from './types'
 import { useAuth } from './state/auth'
-import { useOffline } from './state/offline'
+import { startRecordKeeping } from './state/connection'
 import { installVisibilityTracking } from './services/visibility'
-import { PlayOffline } from './pages/PlayOffline'
 import { RemoteConsole } from './pages/RemoteConsole'
 import { RemoteAgent } from './remote/RemoteAgent'
 
@@ -33,8 +32,8 @@ import { RemoteAgent } from './remote/RemoteAgent'
  * each game's scene is fetched when it is actually opened.
  *
  * The service worker precaches every chunk (see `injectManifest.globPatterns`
- * in vite.config.ts), so a game opened offline still loads from cache — this
- * costs nothing on a disconnected headset.
+ * in vite.config.ts), so a brief Wi-Fi drop does not stop a game's code
+ * from loading.
  */
 const GAME_COMPONENTS: Partial<Record<GameId, ComponentType>> = {
   emotionrecognition: lazy(() =>
@@ -64,22 +63,21 @@ const GAME_COMPONENTS: Partial<Record<GameId, ComponentType>> = {
   park360: lazy(() => import('./games/park360/Park360Game').then((m) => ({ default: m.Park360Game }))),
 }
 
-/** Gate a route behind a logged-in mentor OR active offline mode. */
+/** Gate a route behind a logged-in mentor. */
 export function RequireAuth({ children }: { children: ReactNode }) {
   const isLoggedIn = useAuth((s) => s.isLoggedIn)
-  const offlineMode = useOffline((s) => s.offlineMode)
   const location = useLocation()
-  if (!isLoggedIn && !offlineMode)
+  if (!isLoggedIn)
     return <Navigate to="/login" replace state={{ from: location.pathname }} />
   return <>{children}</>
 }
 
 export default function App() {
   useEffect(() => {
-    useAuth.getState().hydrate()
     // Watch for the page going out of sight, so every trial can record how
     // much of itself the child was not present for (services/visibility.ts).
     installVisibilityTracking()
+    return startRecordKeeping()
   }, [])
 
   return (
@@ -91,7 +89,6 @@ export default function App() {
         {/* Public auth screens */}
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
-        <Route path="/play-offline" element={<PlayOffline />} />
 
         {/* Full-screen authed screens (own header, no tab bar) */}
         <Route path="/complete-profile" element={<RequireAuth><CompleteProfile /></RequireAuth>} />

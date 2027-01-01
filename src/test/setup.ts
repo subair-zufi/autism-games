@@ -6,7 +6,7 @@ import { cleanup } from '@testing-library/react'
 // own auto-cleanup (which only registers when it detects a global
 // `afterEach`) never kicks in. Without this, DOM from an earlier test in the
 // same file leaks into the next one, breaking any test file with multiple
-// tests that render the same component (e.g. PlayOffline.test.tsx).
+// tests that render the same component (e.g. SessionExperienceForm.test.tsx).
 afterEach(() => {
   cleanup()
 })

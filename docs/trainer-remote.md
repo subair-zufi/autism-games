@@ -184,9 +184,7 @@ Then set **Server address** to `http://<laptop-ip>:8000` on *both* the headset (
 Trainer remote → Server address) and the phone (Trainer Remote → Server address). The
 setting is per-device and survives reloads.
 
-Caveats: the app itself must still be reachable on both devices (the offline PWA cache
-covers the headset), and both must be signed in, so the *fully* offline mode — which is
-anonymous by design — cannot use the remote.
+The app itself must still be reachable on both devices, and both must be signed in.
 
 ## Data and privacy
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { analytics, type Student } from '../services/analytics'
 import { useAuth } from '../state/auth'
 import { initials, participantMeta } from '../lib/participant'
 import { PencilIcon, PlusIcon, TrashIcon } from '../components/icons'
@@ -24,12 +25,35 @@ export function Participants() {
   }, [loadStudents])
 
   async function onDelete(id: string, name: string) {
-    if (!window.confirm(`Delete ${name}? Their past records are kept but detached.`)) return
+    if (!window.confirm(`Remove ${name} from the list? Anything already recorded for them is kept, and you can bring them back from “Removed participants”.`)) return
     setError(null)
     try {
       await removeStudent(id)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Delete failed')
+      setError(err instanceof Error ? err.message : 'Could not remove them')
+    }
+    void loadRemoved()
+  }
+
+  // Participants taken off the list who have recorded data. Kept reachable, so a
+  // mis-tap on the bin does not cost the study a child.
+  const [removed, setRemoved] = useState<Student[]>([])
+  const loadRemoved = () =>
+    analytics
+      .listStudents(true)
+      .then((all) => setRemoved(all.filter((s) => !s.is_active)))
+      .catch(() => {})
+  useEffect(() => {
+    void loadRemoved()
+  }, [])
+
+  async function onRestore(id: string) {
+    setError(null)
+    try {
+      await analytics.updateStudent(id, { is_active: true })
+      await Promise.all([loadStudents(), loadRemoved()])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not bring them back')
     }
   }
 
@@ -81,6 +105,26 @@ export function Participants() {
           )
         })}
       </ul>
+
+      {removed.length > 0 && (
+        <details>
+          <summary>Removed participants ({removed.length})</summary>
+          <ul className="participant-list">
+            {removed.map((s) => (
+              <li key={s.id} className="participant-card">
+                <span className="pc-avatar">{s.avatar ? s.avatar : initials(s.full_name)}</span>
+                <div className="pc-info">
+                  <span className="pc-name">{s.full_name}</span>
+                  {s.participant_code && <span className="pc-code">{s.participant_code}</span>}
+                </div>
+                <div className="pc-actions">
+                  <button className="select-btn" onClick={() => void onRestore(s.id)}>Bring back</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
 
       <button className="fab" aria-label="Add participant" onClick={() => navigate('/participants/new')}>
         <PlusIcon />

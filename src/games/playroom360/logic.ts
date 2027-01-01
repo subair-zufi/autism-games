@@ -159,6 +159,11 @@ export function makeSequence(
   return seq
 }
 
+/** How long the child may take over their own move before it is noted, once, that
+ *  they have not made it. The turn stays open. Same wait as Park 360's
+ *  `NO_SHARE_TIMEOUT_MS`. */
+export const NO_RESPONSE_MS = 20000
+
 /* ---- 360° playroom layout ---------------------------------------------------
  * The child sits at the play table (the camera, at the origin) and everything
  * interactive fans across the front half-circle. Bearing 0 is straight ahead

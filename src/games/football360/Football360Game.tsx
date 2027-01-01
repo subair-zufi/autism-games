@@ -34,7 +34,6 @@ import { VRPracticeScene } from '../vrPractice/VRPracticeScene'
 import { BilingualPromptBanner } from '../../components/BilingualPromptBanner'
 
 const META = GAME_LIST.find((g) => g.id === 'football360')!
-const MAX_LIVES = 3
 /** how long the teammate holds the catch/celebration before passing back */
 const CELEBRATE_HOLD_MS = 900
 /** the calm beat after the ball is back at the child's feet, before the next
@@ -81,9 +80,7 @@ export function Football360Game() {
   const goal = GOAL[difficulty]
   const { recordStep, finishGame, resetSession } = useGameAnalytics('football360', xrStore)
   // Per-level progression: FIRST-ATTEMPT correct returns out of the level's
-  // goal — the same numerator the server's `_rollback_trials` counts. The
-  // denominator stays `goal` (never the rallies actually reached), so a
-  // session that ends early on lives reads as the partial level it was.
+  // goal — the same numerator the server's `_rollback_trials` counts.
   const { submit } = useLevelProgress('football360')
 
   // Speak a line in the chosen language. `onEnd` (used for the ready cue) fires
@@ -104,10 +101,9 @@ export function Football360Game() {
   const [firstTries, setFirstTries] = useState(0) // returns made on the first attempt
   const [streak, setStreak] = useState(0) // consecutive first-attempt returns
   const [attempts, setAttempts] = useState(0) // failed tries this rally
-  const [lives, setLives] = useState(MAX_LIVES)
+  const [slips, setSlips] = useState(0) // passes made too early or to the wrong teammate
   const [shake, setShake] = useState(0)
   const [stars, setStars] = useState(0)
-  const [completed, setCompleted] = useState(false)
   /** the one-time "drag to look around" hint, dismissed on the first look */
   const [hintSeen, setHintSeen] = useState(false)
   /** whether this browser can enter immersive VR (Quest etc.) — shows the button */
@@ -146,7 +142,7 @@ export function Football360Game() {
   // to come back to — every completed game, not just Quit.
   useVrGameOverPanel({
     over: phase === 'over',
-    headline: completed ? `${fbLine('overWin', lang)} 🎉` : `${fbLine('overTry', lang)} 🌟`,
+    headline: `${fbLine('overWin', lang)} 🎉`,
     score,
     best: Math.max(best, score),
     stars,
@@ -173,10 +169,9 @@ export function Football360Game() {
     setFirstTries(0)
     setStreak(0)
     setAttempts(0)
-    setLives(MAX_LIVES)
+    setSlips(0)
     setShake(0)
     setStars(0)
-    setCompleted(false)
     setHintSeen(false)
     cueAt.current = null
     setPhase('playing')
@@ -253,8 +248,7 @@ export function Football360Game() {
     if (phase !== 'playing' || rally === null || stage !== 'rolling') return
     const t = setTimeout(() => {
       if (ri + 1 >= sequence.length) {
-        setCompleted(true)
-        setStars(starsFor(true, lives))
+        setStars(starsFor(slips))
         say('sayWin')
         reportScore('football360', score)
         void submit(difficulty, firstTries, goal)
@@ -294,22 +288,6 @@ export function Football360Game() {
     return () => clearTimeout(t)
   }, [phase, ri, stage]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  function loseLife() {
-    const next = lives - 1
-    setLives(next)
-    if (next <= 0) {
-      setCompleted(false)
-      setStars(starsFor(false, 0))
-      say('sayLose')
-      reportScore('football360', score)
-      // out of lives: the level was still attempted, so it is reported against
-      // the full goal rather than silently dropped
-      void submit(difficulty, firstTries, goal)
-      finishGame(score)
-      setPhase('over')
-    }
-  }
-
   /** The child passes the ball to teammate `i` (scene tap / VR ray). */
   function pick(i: number) {
     if (phase !== 'playing' || rally === null) return
@@ -323,6 +301,7 @@ export function Football360Game() {
       setShake((s) => s + 1)
       setStreak(0)
       setAttempts((a) => a + 1)
+      setSlips((n) => n + 1)
       say('sayPremature')
       recordStep('premature_roll', {
         rally: ri,
@@ -331,7 +310,6 @@ export function Football360Game() {
         cue: config.cue,
         initiate: true, // every round is child-initiated in this flow
       })
-      loseLife()
       return
     }
     const now = performance.now()
@@ -380,6 +358,7 @@ export function Football360Game() {
       playGentle()
       setStreak(0)
       setAttempts((a) => a + 1)
+      setSlips((n) => n + 1)
       setLastPicked(i)
       setBallOwner(i)
       recordStep('roll_return', {
@@ -396,7 +375,6 @@ export function Football360Game() {
         targetBearingDeg: playerHeadingDeg(rally.to, config.partners),
       })
       setStage('reject')
-      loseLife()
     }
   }
 
@@ -444,7 +422,7 @@ export function Football360Game() {
   return (
     <WebGLGate>
       <div className="game-page">
-        <ScoreBar score={score} lives={lives} maxLives={MAX_LIVES} progress={`${returned} / ${goal}`} />
+        <ScoreBar score={score} progress={`${returned} / ${goal}`} />
         <div className="game-canvas" onPointerDown={() => setHintSeen(true)}>
           <Football360Scene
             players={players}
@@ -458,7 +436,7 @@ export function Football360Game() {
             shake={shake}
             onPickPartner={pick}
             lang={lang}
-            hudScore={`⭐ ${score} · ⚽ ${returned} / ${goal} · ❤️ ${lives}`}
+            hudScore={`⭐ ${score} · ⚽ ${returned} / ${goal}`}
             hudPrompt={fbLine(promptKey, lang, promptParams)}
             hudQuit={t('vrQuit', lang)}
             celebrate={stage === 'rolling'}
@@ -504,9 +482,7 @@ export function Football360Game() {
             score={score}
             best={Math.max(best, score)}
             stars={stars}
-            message={
-              completed ? `${fbLine('overWin', lang)} 🎉` : `${fbLine('overTry', lang)} 🌟`
-            }
+            message={`${fbLine('overWin', lang)} 🎉`}
             lang={lang}
             onRestart={handlePlayPress}
             onChooseLevel={() => setPhase('start')}

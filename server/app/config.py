@@ -13,7 +13,10 @@ class Settings(BaseSettings):
     # Security
     secret_key: str = "CHANGE_ME_IN_PRODUCTION_use_a_long_random_string"
     jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = 60 * 24 * 7  # 7 days for players
+    # Long, because a login that runs out does so on a headset with a child in it.
+    # The app renews it daily while in use (POST /api/auth/refresh), so this is how
+    # long a device can sit unused before the trainer has to sign in again.
+    access_token_expire_minutes: int = 60 * 24 * 60  # 60 days for players
     admin_token_expire_minutes: int = 60 * 8  # 8 hours for admins
 
     # First admin seeded on startup (used by seed script / startup hook)

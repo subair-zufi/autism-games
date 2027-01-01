@@ -90,19 +90,25 @@ aggregate `correct` and `chance` per whatever grouping you choose.
    `raw_events` included (`correct`, `firstAttempt`, `xrPresenting`, `hinted`,
    `unlocked`/`passed`/`mastered`, …); empty cells are system-missing.
    `xr_presenting` is `1` (VR) / `0` (flat) / blank (not recorded).
-6. **Offline play is recorded, not lost.** Sessions, steps and the session
-   record are written to the device before they are sent, and go out when the
-   connection returns. Session ids are minted on the device, so a run played
-   through a Wi-Fi outage still groups its steps under one `session_id`. Two
-   consequences for analysis: `started_at` is when the row reached the server,
-   so use `raw_events.client_timestamp` for anything time-sensitive; and a
-   `session_id` present in `raw_events` but absent from `sessions` means the
-   opening write never landed — rare, but check for it rather than assuming the
-   join is total.
-7. **`raw_events` columns are stable.** The flattened payload columns follow a
+6. **Use `occurred_at` for timing.** Steps are written to the device first and sent
+   at once, or when the Wi-Fi returns after a drop. `created_at` is when a row reached
+   the server; `occurred_at` is when it happened, corrected for a headset whose clock is
+   wrong; `client_timestamp` is that clock, uncorrected.
+7. **Unfinished games are in the data.** `sessions.outcome` is `completed`, `quit` (left
+   part-way) or `open` (cut off with no ending, e.g. the headset was switched off). Quit
+   and open sessions count towards dose. For an open one `duration_s` runs to its last
+   recorded step (`end_source = last_event`), so it is a minimum. Decide in advance
+   whether accuracy analyses use completed games only.
+8. **Football 360 changed in January 2027.** It no longer ends on the third slip, and a
+   rally with a slip that was never returned now scores as a miss. Scores are recomputed
+   from the events, so old sessions are rescored too, but games recorded before then are
+   shorter for the children who struggled. `raw_events.appBuild` tells them apart (blank on
+   the old ones).
+9. **`raw_events` columns are stable.** The flattened payload columns follow a
    pinned order (every known field first, always, even when empty; genuinely new
    fields only ever appended after them), so a saved import / column map keeps
-   working across exports — new data never shifts the existing columns.
+   working across exports — new data never shifts the existing columns. (One exception:
+   `occurred_at` was inserted after `created_at` in January 2027, before data collection.)
 
 ---
 

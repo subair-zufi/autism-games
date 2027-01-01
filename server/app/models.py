@@ -207,10 +207,27 @@ class GameEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
+    # When the step happened, on the server's clock. Differs from created_at for a
+    # step that waited on the device for a connection, and from client_timestamp
+    # when the headset's clock is wrong (see app/clock.py). Null on rows from
+    # before the column existed.
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def happened_at(self) -> datetime:
+        """The best time we have for this step (EVENT_TIME, for a loaded row)."""
+        return self.occurred_at or self.created_at
 
     user: Mapped["User"] = relationship(back_populates="events")
     student: Mapped["Student | None"] = relationship(back_populates="events")
     session: Mapped["GameSession | None"] = relationship(back_populates="events")
+
+
+#: When an event happened: the corrected time where there is one, else its arrival.
+EVENT_TIME = func.coalesce(GameEvent.occurred_at, GameEvent.created_at)
+#: The order events were played in, oldest first. Arrival order breaks ties,
+#: because a device sends its steps in the order they were made.
+EVENT_ORDER = (EVENT_TIME.asc(), GameEvent.created_at.asc())
 
 
 Index("ix_game_events_game_type", GameEvent.game_key, GameEvent.event_type)

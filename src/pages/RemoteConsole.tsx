@@ -3,11 +3,10 @@ import { Link } from 'react-router-dom'
 import { GAME_LIST, SKILLS, type Difficulty, type DwellProfile, type GameId, type PlayMode } from '../types'
 import { useAuth } from '../state/auth'
 import { RemoteParticipants } from '../components/RemoteParticipants'
+import { RecordingStatus } from '../components/RecordingStatus'
 import { SessionExperienceForm } from '../components/SessionExperienceForm'
 import { useRemoteLink } from '../state/remote'
 import { RemoteError, relayBase, remoteApi, setRelayBase } from '../remote/client'
-import { analytics } from '../services/analytics'
-import { flushOnReconnect } from '../services/writeQueue'
 import { DEFAULT_MIRROR_INTERVAL_MS } from '../remote/mirror'
 import { clampVolume, nextVolumeStep } from '../state/settings'
 import type { RemoteSettings, RemoteStatus } from '../remote/protocol'
@@ -230,11 +229,6 @@ function Console({ code }: { code: string }) {
     setGamesSeen([])
   }, [status.studentId])
 
-  // Records queued on a device that lost Wi-Fi go out as soon as it returns —
-  // and on every console mount, which covers the trainer who closed the app
-  // before the connection came back.
-  useEffect(() => flushOnReconnect(() => analytics.flushPendingWrites()), [])
-
   return (
     <div className="page rc">
       <header className="rc-top">
@@ -248,6 +242,8 @@ function Console({ code }: { code: string }) {
           Unpair
         </button>
       </header>
+
+      <RecordingStatus />
 
       <MirrorPanel frame={frame} status={status} on={mirrorOn} onToggle={() => setMirrorOn((v) => !v)} />
 
@@ -386,6 +382,8 @@ function Console({ code }: { code: string }) {
             students.find((s) => s.id === status.studentId)?.full_name ?? 'this participant'
           }
           gamesPlayed={gamesSeen}
+          // The next record is the next session's, and lists that session's games.
+          onDone={() => setGamesSeen([])}
         />
       )}
 

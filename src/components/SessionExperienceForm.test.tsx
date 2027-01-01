@@ -3,9 +3,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 
 type Sent = Record<string, unknown>
 
-const submit = vi.fn<(input: Sent) => Promise<{ saved: boolean; queued: boolean }>>(async () => ({
-  saved: true,
-  queued: false,
+const submit = vi.fn<(input: Sent) => Promise<{ status: string; error?: string }>>(async () => ({
+  status: 'saved',
 }))
 const list = vi.fn<(studentId: string) => Promise<unknown[]>>(async () => [])
 
@@ -28,7 +27,7 @@ function open(props: Partial<Parameters<typeof SessionExperienceForm>[0]> = {}) 
 describe('SessionExperienceForm', () => {
   beforeEach(() => {
     submit.mockClear()
-    submit.mockResolvedValue({ saved: true, queued: false })
+    submit.mockResolvedValue({ status: 'saved' })
     list.mockClear()
     list.mockResolvedValue([])
   })
@@ -73,7 +72,7 @@ describe('SessionExperienceForm', () => {
   })
 
   it('tells the trainer when a record is only saved on the device', async () => {
-    submit.mockResolvedValue({ saved: false, queued: true })
+    submit.mockResolvedValue({ status: 'queued' })
     open()
     fireEvent.click(screen.getByRole('button', { name: /save record/i }))
 
@@ -114,5 +113,73 @@ describe('SessionExperienceForm', () => {
     const sent = submit.mock.calls[0][0]
     expect(sent.is_second_rating).toBe(true)
     expect(sent.rater_id).toBe('coder-2')
+  })
+
+  const press = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }))
+  const save = async (times: number) => {
+    press(/save record/i)
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(times))
+    await waitFor(() => expect(screen.getByRole('status')).toBeInTheDocument())
+    return submit.mock.calls[times - 1][0]
+  }
+
+  it('starts a new record for the next session instead of reopening the last one', async () => {
+    open()
+    press(/^fun: 5/i)
+    const morning = await save(1)
+    press(/^close$/i)
+    press(/end-of-session record/i)
+    press(/^fun: 1/i)
+    const afternoon = await save(2)
+    expect(afternoon.id).not.toBe(morning.id)
+  })
+
+  it('treats a second save without closing as a correction', async () => {
+    open()
+    press(/^fun: 5/i)
+    const first = await save(1)
+    press(/^fun: 4/i)
+    fireEvent.click(screen.getByRole('button', { name: /save record/i }))
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(2))
+    expect(submit.mock.calls[1][0]).toMatchObject({ id: first.id, child_fun: 4, games_played: ['museum360'] })
+  })
+
+  it('keeps answers nobody has saved when the form is closed by mistake', () => {
+    open()
+    press(/^fun: 5/i)
+    press(/^close$/i)
+    press(/end-of-session record/i)
+    expect(screen.getByRole('button', { name: /^fun: 5/i })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('says when the day already has a record, and can correct that one', async () => {
+    const d = new Date()
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    list.mockResolvedValue([
+      { id: 'r-1', student_id: 's-1', visit_date: today, session_ordinal: 1, rater_id: '', is_second_rating: false, child_fun: 2, games_played: ['park360'] },
+    ])
+    open()
+    await waitFor(() => expect(screen.getByText(/session 2/i)).toBeInTheDocument())
+    press(/correct the earlier record/i)
+    expect(await save(1)).toMatchObject({ id: 'r-1', child_fun: 2, games_played: ['park360'] })
+  })
+
+  it('records the minutes in the headset', async () => {
+    open()
+    fireEvent.change(screen.getByLabelText(/minutes in the headset/i), { target: { value: '18' } })
+    expect(await save(1)).toMatchObject({ minutes: 18 })
+  })
+
+  it('does not say saved when the server refused it', async () => {
+    submit.mockResolvedValue({ status: 'refused', error: 'went_well: too long' })
+    open()
+    await save(1)
+    expect(screen.getByRole('status')).toHaveTextContent(/not saved.*went_well: too long/i)
+  })
+
+  it('needs a rater id before a second rating can be saved', () => {
+    open()
+    fireEvent.click(screen.getByLabelText(/independent second rating/i))
+    expect(screen.getByRole('button', { name: /save record/i })).toBeDisabled()
   })
 })

@@ -9,7 +9,7 @@ describe('isMediaPath', () => {
   })
   it('rejects non-media paths', () => {
     expect(isMediaPath('/assets/index-abc.js')).toBe(false)
-    expect(isMediaPath('/offline-manifest.json')).toBe(false)
+    expect(isMediaPath('/manifest.json')).toBe(false)
     expect(isMediaPath('/')).toBe(false)
   })
 })

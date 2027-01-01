@@ -12,6 +12,14 @@ and the [analysis guide](analysis-guide.md). Anything not named "confirmatory" h
 > for the analysis plan; **CTRI** for the interventional trial itself) and record the registration
 > ID and date in §11. After lock, changes are only via a dated, justified amendment in §12.
 
+> **⚠ Outcome measures changed — decide before locking (noted 2027-01-01).** The pre- and
+> post-tests actually being given are **ATEC** and **VR-PGS**, on paper. This document still
+> names the near-transfer battery and the **ASSP**, and says ATEC was dropped. Those sections
+> have been left as they were, because which measure is primary, the hypotheses, the sample
+> size and the multiplicity rules all follow from that choice and are the investigator's to
+> make. Settle them, and get them past the ethics committee if it approved the earlier
+> measures, **before the first child is enrolled**. ATEC is scored so that lower is better.
+
 ---
 
 ## 1. Study identification

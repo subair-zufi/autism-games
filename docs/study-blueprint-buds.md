@@ -13,6 +13,14 @@ BUDS schools. It does not repeat the instruments; it references them:
 - Forms → `validation/` (consent, ISAA record, ASSP (translated), expert CVI,
   `vr-session-experience-record.*`, `vrnq-rating-sheet.*`)
 
+> **⚠ Outcome measures changed — decide before locking (noted 2027-01-01).** The pre- and
+> post-tests actually being given are **ATEC** and **VR-PGS**, on paper. This document still
+> names the near-transfer battery and the **ASSP**, and says ATEC was dropped. Those sections
+> have been left as they were, because which measure is primary, the hypotheses, the sample
+> size and the multiplicity rules all follow from that choice and are the investigator's to
+> make. Settle them, and get them past the ethics committee if it approved the earlier
+> measures, **before the first child is enrolled**. ATEC is scored so that lower is better.
+
 > **BUDS context assumption (confirm before finalizing).** BUDS is treated here as the
 > Kerala Kudumbashree / Local Self-Government network of special schools for children with
 > intellectual and developmental disabilities (including autism). If your target is a

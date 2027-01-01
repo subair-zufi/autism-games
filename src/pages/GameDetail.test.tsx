@@ -5,6 +5,9 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 vi.mock('../services/analytics', () => ({
   analytics: {
     getProgress: vi.fn(async () => []),
+    setActiveStudent: vi.fn(),
+    pendingWriteCount: () => 0,
+    refusedWriteCount: () => 0,
   },
 }))
 vi.mock('../services/sounds', () => ({ playTap: vi.fn() }))

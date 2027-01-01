@@ -78,7 +78,7 @@ export function RemoteParticipants({
   }
 
   async function onRemove(id: string, name: string) {
-    if (!window.confirm(`Remove ${name}? Their past records are kept but detached.`)) return
+    if (!window.confirm(`Remove ${name} from the list? Anything already recorded for them is kept, and you can bring them back on the Participants page.`)) return
     setError(null)
     try {
       await removeStudent(id)

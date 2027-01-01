@@ -25,7 +25,7 @@ Build stamp: ________________
 
 | # | Check | Notes | |
 |---|---|---|---|
-| 0.1 | **Build stamp.** Profile → bottom shows `Build <stamp>`. Confirm it matches what you deployed. *Nothing below is trustworthy until this matches* — the offline cache has served stale builds before, making shipped fixes look like no-ops. | | |
+| 0.1 | **Build stamp.** Profile → bottom shows `Build <stamp>`. Confirm it matches what you deployed. *Nothing below is trustworthy until this matches* — the app's cache has served stale builds before, making shipped fixes look like no-ops. | | |
 | 0.2 | App loads over HTTPS (WebXR requires it). | | |
 | 0.3 | Sign in works on the headset keyboard. | | |
 | 0.4 | Headset fit and weight at a child's head size. | | |
@@ -37,7 +37,7 @@ Build stamp: ________________
 | # | Check | | |
 |---|---|---|---|
 | 1.1 | **Login** — sign in, wrong password shows an error, "Remember me" persists. | | |
-| 1.2 | **Play Offline** — download completes; app then runs with no network. | | |
+| 1.2 | **Online only** — with Wi-Fi off, a game's page says there is no connection and Play is disabled. | | |
 | 1.3 | **Home** — all three skill sections render; cards readable at headset DPI. | | |
 | 1.4 | **Play-mode toggle** — 🖥️ Desktop / 🥽 VR HMD switches the list. VR shows exactly six games. | | |
 | 1.5 | **Participants** — add, edit, and select a participant. | | |
@@ -181,7 +181,8 @@ Do with a participant selected, then check on a laptop.
 - [ ] Progress page shows the session in the skill scores.
 - [ ] Sessions played **in VR** are distinguishable from flat play in the exported data.
 - [ ] A session interrupted by removing the headset is flagged as such.
-- [ ] Offline play syncs (or is knowingly not recorded) — confirm which.
+- [ ] Turn Wi-Fi off mid-game, finish, turn it back on: the whole game appears once in the data.
+- [ ] Quit a game part-way: it appears in `sessions.csv` as `quit`, with its minutes.
 - Notes: ______________________________________________
 
 ---

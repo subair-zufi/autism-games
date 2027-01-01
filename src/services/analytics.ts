@@ -21,7 +21,9 @@
  * (e.g. VITE_ANALYTICS_API=http://localhost:8000). Defaults to same-origin "".
  */
 
-import { enqueue, flush, pendingCount } from "./writeQueue";
+import { newId } from "./ids";
+import { announceLoginExpiry } from "./loginExpiry";
+import { enqueue, flush, pending, pendingCount, refused, requeueRefused } from "./writeQueue";
 
 /** An error carrying the HTTP status, so the write queue can tell a server
  *  that refused a record for good from one that is merely unreachable. */
@@ -36,7 +38,7 @@ export class ApiError extends Error {
 }
 
 /**
- * Whether a failed write should be dropped rather than retried forever.
+ * Whether a failed write should be set aside rather than retried forever.
  *
  * A 4xx means the server understood and refused: a step naming a session that
  * overflowed out of the queue, a participant since deleted. Retrying cannot
@@ -59,20 +61,26 @@ const API_BASE: string =
  *  another server at runtime (a laptop on the room's Wi-Fi when there is no
  *  internet), so it needs to know what "default" means — see remote/client.ts. */
 export const DEFAULT_API_BASE = API_BASE;
-/** A client-side id for a session or a queue entry. `randomUUID` is absent on
- *  http:// origins and older WebViews — the headset is sometimes both — so fall
- *  back rather than throw in the middle of a session. */
-function newId(): string {
-  const c = globalThis.crypto;
-  if (c?.randomUUID) return c.randomUUID();
-  const b = new Uint8Array(16);
-  if (c?.getRandomValues) c.getRandomValues(b);
-  else for (let i = 0; i < 16; i += 1) b[i] = Math.floor(Math.random() * 256);
-  b[6] = (b[6] & 0x0f) | 0x40;
-  b[8] = (b[8] & 0x3f) | 0x80;
-  const h = [...b].map((n) => n.toString(16).padStart(2, "0")).join("");
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+/** The account a token belongs to (its `sub` claim), or undefined when it cannot
+ *  be read. Used only to keep one trainer's queued records from being sent under
+ *  another's login; the server is what actually checks the token. */
+function tokenOwner(token: string | null): string | undefined {
+  try {
+    const part = token!.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const sub = JSON.parse(atob(part)).sub;
+    return typeof sub === "string" ? sub : undefined;
+  } catch {
+    return undefined;
+  }
 }
+
+/** How long one queued write may take before it is abandoned and retried. On
+ *  failing Wi-Fi a request can hang for minutes with everything recorded since
+ *  waiting behind it. Safe to retry: every write carries its own id. */
+const SEND_TIMEOUT_MS = 30_000;
+
+/** How often a device that is simply left open renews its login. */
+const RENEW_EVERY_MS = 24 * 60 * 60 * 1000;
 
 const TOKEN_KEY = "ag_player_token";
 const STUDENT_KEY = "ag_active_student";
@@ -99,6 +107,9 @@ export interface SignupInput {
 /** One completed session user-experience record. Every rating runs 1 (low) to
  *  5 (high), comfort included, so no scale is inverted against another. */
 export interface SessionExperienceInput {
+  /** Identifies this record. The same id again is a correction; a new id on a day
+   *  that already has a record is that day's next session, never an overwrite. */
+  id?: string;
   student_id: string;
   /** The visit, as YYYY-MM-DD. Records join to telemetry on child + day. */
   visit_date: string;
@@ -138,6 +149,11 @@ export interface SessionExperience extends SessionExperienceInput {
   created_at: string;
   updated_at: string;
 }
+
+/** What became of a submitted record. */
+export type SubmitResult =
+  | { status: "saved" | "queued" | "signed-out" }
+  | { status: "refused"; error: string };
 
 /** Editable mentor-profile fields (Complete Your Profile / Profile screens). */
 export interface ProfileInput {
@@ -329,6 +345,10 @@ export interface ProgressSubmit {
 class AnalyticsClient {
   private token: string | null =
     typeof localStorage !== "undefined" ? localStorage.getItem(TOKEN_KEY) : null;
+  /** The server has stopped accepting the token. It is kept all the same: while
+   *  it is there, steps go on being queued for this account. */
+  private expired = false;
+  private renewedAt = 0;
   private studentId: string | null =
     typeof localStorage !== "undefined" ? localStorage.getItem(STUDENT_KEY) : null;
 
@@ -343,12 +363,18 @@ class AnalyticsClient {
   }
 
   private setToken(token: string) {
+    const before = tokenOwner(this.token);
+    const now = tokenOwner(token);
+    // A different trainer: the last one's participant is not theirs to record for.
+    if (before && now && before !== now) this.setActiveStudent(null);
+    this.expired = false;
     this.token = token;
     localStorage.setItem(TOKEN_KEY, token);
   }
 
   logout() {
     this.token = null;
+    this.expired = false;
     localStorage.removeItem(TOKEN_KEY);
     this.setActiveStudent(null);
   }
@@ -394,7 +420,8 @@ class AnalyticsClient {
     });
   }
 
-  /** Delete a student. Their past records are kept but detached. */
+  /** Take a student off the list. The server deletes one that has nothing
+   *  recorded and otherwise only archives them, so no research data goes. */
   async deleteStudent(studentId: string): Promise<void> {
     await this.request(`/api/students/${studentId}`, { method: "DELETE" });
     if (this.studentId === studentId) this.setActiveStudent(null);
@@ -424,13 +451,17 @@ class AnalyticsClient {
    */
   async submitProgress(input: ProgressSubmit): Promise<LevelProgress[]> {
     if (!this.token) return [];
+    const body = { ...input, student_id: this.studentId };
     try {
       return await this.request<LevelProgress[]>("/api/progress", {
         method: "POST",
-        body: JSON.stringify({ ...input, student_id: this.studentId }),
+        body: JSON.stringify(body),
       });
     } catch (err) {
       console.warn("[analytics] failed to save progress:", err);
+      // Sent straight away because the picker shows the answer; kept for later
+      // when it could not be.
+      if (!isPermanentFailure(err)) this.queue(`progress:${newId()}`, "/api/progress", body);
       return [];
     }
   }
@@ -442,19 +473,37 @@ class AnalyticsClient {
     };
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
 
+    const sentWith = this.token;
     const res = await fetch(API_BASE + path, { ...init, headers });
-    if (res.status === 401) {
-      this.logout();
+    // A wrong password is also a 401, but says nothing about the current login.
+    const signingIn = path === "/api/auth/login" || path === "/api/auth/signup";
+    if (res.status === 401 && !signingIn) {
+      // Deliberately not a logout: that used to drop the token and the child in
+      // the middle of a game, and every later step vanished without a word.
+      if (sentWith && sentWith === this.token && !this.expired) {
+        this.expired = true;
+        announceLoginExpiry(true);
+      }
       throw new ApiError("Unauthorized", 401);
     }
     if (!res.ok) {
       let detail = `Request failed (${res.status})`;
       try {
-        detail = (await res.json()).detail ?? detail;
+        const said = (await res.json()).detail;
+        // A validation error (422) is a list of problems, not a sentence.
+        if (Array.isArray(said)) {
+          detail = said.map((p) => `${p?.loc?.at?.(-1) ?? "record"}: ${p?.msg}`).join("; ");
+        } else if (said) detail = said;
       } catch {
         /* ignore */
       }
       throw new ApiError(detail, res.status);
+    }
+    // Accepted after all: one stray 401 (a server restarting, say) must not hold
+    // the queue back for good.
+    if (this.expired && sentWith && sentWith === this.token && !signingIn) {
+      this.expired = false;
+      announceLoginExpiry(false);
     }
     return (res.status === 204 ? null : await res.json()) as T;
   }
@@ -479,12 +528,33 @@ class AnalyticsClient {
     return data;
   }
 
+  /** The signed-in account, or null when the server no longer accepts the login.
+   *  Throws when the server cannot be reached, which is not the same thing. */
   async me(): Promise<PlayerUser | null> {
     if (!this.token) return null;
     try {
       return await this.request<PlayerUser>("/api/auth/me");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Exchange the login for a fresh one, so a device in regular use never reaches
+   * the end of its login during a session. At most once a day; a failure is
+   * ignored because the current login still stands.
+   */
+  async renewLogin(): Promise<void> {
+    if (!this.token || this.expired || Date.now() - this.renewedAt < RENEW_EVERY_MS) return;
+    this.renewedAt = Date.now();
+    const sentWith = this.token;
+    try {
+      const data = await this.request<AuthResponse>("/api/auth/refresh", { method: "POST" });
+      // Signed out, or someone else signed in, while this was on its way.
+      if (this.token === sentWith) this.setToken(data.access_token);
     } catch {
-      return null;
+      this.renewedAt = 0;
     }
   }
 
@@ -542,10 +612,12 @@ class AnalyticsClient {
   async startSession(gameKey: string): Promise<string | null> {
     if (!this.token) return null;
     const id = newId();
-    enqueue(`session:${id}`, "/api/sessions", {
+    this.queue(`session:${id}`, "/api/sessions", {
       id,
       game_key: gameKey,
       student_id: this.studentId,
+      // When play began, not when the record reached the server.
+      started_at: new Date().toISOString(),
     });
     void this.drainQueue();
     return id;
@@ -553,8 +625,9 @@ class AnalyticsClient {
 
   async endSession(sessionId: string, finalScore?: number): Promise<void> {
     if (!this.token) return;
-    enqueue(`session-end:${sessionId}`, `/api/sessions/${sessionId}/end`, {
+    this.queue(`session-end:${sessionId}`, `/api/sessions/${sessionId}/end`, {
       final_score: finalScore ?? null,
+      ended_at: new Date().toISOString(),
     });
     await this.drainQueue();
   }
@@ -573,15 +646,25 @@ class AnalyticsClient {
     gameKey: string,
     eventType: string,
     payload?: Record<string, unknown>,
-    opts: { stepIndex?: number; score?: number; sessionId?: string } = {},
+    opts: {
+      stepIndex?: number;
+      score?: number;
+      sessionId?: string;
+      /** Whose step it is, when that is not simply whoever is selected now. */
+      studentId?: string | null;
+    } = {},
   ): Promise<void> {
     if (!this.token) return;
-    enqueue(`event:${newId()}`, "/api/events", {
+    // The id travels with the step, so a retry after a lost reply is recognised
+    // as the same step instead of being stored twice.
+    const id = newId();
+    this.queue(`event:${id}`, "/api/events", {
+      id,
       game_key: gameKey,
       event_type: eventType,
       step_index: opts.stepIndex,
       score: opts.score,
-      student_id: this.studentId,
+      student_id: opts.studentId === undefined ? this.studentId : opts.studentId,
       session_id: opts.sessionId,
       payload: payload ?? null,
       client_timestamp: new Date().toISOString(),
@@ -592,27 +675,30 @@ class AnalyticsClient {
   /**
    * Save the session's user-experience record.
    *
-   * Unlike the rest of this client, a failure here is *not* swallowed into
-   * nothing: the record is queued to localStorage first and sent afterwards, so
-   * a site with no Wi-Fi does not cost the study a session it can never
-   * re-create. `queued` in the result tells the console whether to say "saved"
-   * or "saved on this device — will sync".
+   * Queued to localStorage first and sent afterwards, so a dropped connection
+   * does not cost the study a session it can never re-create. The result says
+   * what actually became of it:
    *
-   * The endpoint is idempotent per (participant, date, session of that day,
-   * rater), so re-sending a queued record cannot produce a duplicate row even
-   * when the first attempt reached the server and only its reply was lost.
+   *  - `saved`: the server has it
+   *  - `queued`: it is on this device and will be sent later
+   *  - `refused`: the server turned it down, and why
+   *  - `signed-out`: nobody is signed in, so nothing was kept
    */
   async submitSessionExperience(
     input: SessionExperienceInput,
-  ): Promise<{ saved: boolean; queued: boolean }> {
-    if (!this.token) return { saved: false, queued: false };
-    const key = `session-experience:${input.student_id}:${input.visit_date}:${
-      input.session_ordinal ?? 1
-    }:${input.rater_id ?? ""}`;
+  ): Promise<SubmitResult> {
+    if (!this.token) return { status: "signed-out" };
+    const record = { ...input, id: input.id ?? newId() };
+    const key = `session-experience:${record.id}`;
 
-    enqueue(key, "/api/session-experience", input);
-    const sent = await this.drainQueue();
-    return { saved: sent > 0, queued: pendingCount() > 0 };
+    this.queue(key, "/api/session-experience", record);
+    await this.drainQueue();
+    // Asked of this record, not of the flush: a flush that got other writes
+    // through says nothing about whether this one was accepted.
+    if (pending().some((e) => e.key === key)) return { status: "queued" };
+    const turnedDown = refused().find((e) => e.key === key);
+    if (turnedDown) return { status: "refused", error: turnedDown.error };
+    return { status: "saved" };
   }
 
   /** Every record held for one child, oldest first. The console shows the last
@@ -633,13 +719,39 @@ class AnalyticsClient {
     return this.drainQueue();
   }
 
+  /** Hold a write on the device, marked with the account that made it. */
+  private queue(key: string, path: string, body: object): void {
+    enqueue(key, path, body, tokenOwner(this.token));
+  }
+
   /** Send queued writes, in the order they were made. */
   private drainQueue(): Promise<number> {
-    if (!this.token) return Promise.resolve(0);
+    // With an expired login every attempt would fail; they wait for a sign-in.
+    if (!this.token || this.expired) return Promise.resolve(0);
     return flush(
-      (path, body) => this.request(path, { method: "POST", body: JSON.stringify(body) }),
+      (path, body) =>
+        this.request(path, {
+          method: "POST",
+          // `sent_at` is this device's clock at the moment of sending. Against its
+          // own, the server can work out how long ago a step really happened,
+          // whatever the headset's clock is set to.
+          body: JSON.stringify({ ...(body as object), sent_at: new Date().toISOString() }),
+          signal: AbortSignal.timeout?.(SEND_TIMEOUT_MS),
+        }),
       isPermanentFailure,
+      (entry) => !entry.owner || entry.owner === (tokenOwner(this.token) ?? entry.owner),
     );
+  }
+
+  /** Put records the server refused back in the queue and try them again. */
+  async retryRefusedWrites(): Promise<number> {
+    requeueRefused();
+    return this.drainQueue();
+  }
+
+  /** How many records the server has refused and this device is still keeping. */
+  refusedWriteCount(): number {
+    return refused().length;
   }
 
   /** How many records are waiting for a connection. */

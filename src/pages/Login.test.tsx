@@ -3,10 +3,10 @@ import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import { Login } from './Login'
 
-describe('Login offline entry', () => {
-  it('shows a Play Offline link pointing at /play-offline', () => {
+describe('Login', () => {
+  it('offers no way into the app without signing in', () => {
     render(<MemoryRouter><Login /></MemoryRouter>)
-    const link = screen.getByRole('link', { name: /play offline/i })
-    expect(link).toHaveAttribute('href', '/play-offline')
+    expect(screen.getByRole('button', { name: /sign in/i })).toBeInTheDocument()
+    expect(screen.queryByText(/offline/i)).not.toBeInTheDocument()
   })
 })

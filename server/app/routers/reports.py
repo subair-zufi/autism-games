@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from .. import scoring
 from ..database import get_db
 from ..deps import get_current_user
-from ..models import GameEvent, GameSession, LevelProgress, Student, User
+from ..models import EVENT_ORDER, GameEvent, GameSession, LevelProgress, Student, User
 from ..schemas import (
     EmotionReport,
     EmotionStat,
@@ -247,7 +247,7 @@ def _score_student(db: Session, user: User, student_id: uuid.UUID) -> scoring.Pa
     events = db.scalars(
         select(GameEvent)
         .where(GameEvent.user_id == user.id, GameEvent.student_id == student_id)
-        .order_by(GameEvent.created_at.asc())
+        .order_by(*EVENT_ORDER)
     ).all()
     return scoring.score_participant(events)
 

@@ -4,12 +4,14 @@ import { precacheAndRoute } from 'workbox-precaching'
 import { registerRoute } from 'workbox-routing'
 import { CacheFirst } from 'workbox-strategies'
 import { RangeRequestsPlugin } from 'workbox-range-requests'
-import { isMediaPath } from './services/mediaPaths'
-import { MEDIA_CACHE } from './services/offlineCache'
+import { isMediaPath, MEDIA_CACHE } from './services/mediaPaths'
 
 declare const self: ServiceWorkerGlobalScope & { __WB_MANIFEST: unknown[] }
 
-// App shell (JS/CSS/HTML/fonts) — precached at install so the app boots offline.
+// App shell (JS/CSS/HTML/fonts) — precached at install so the app
+// opens quickly and a brief Wi-Fi drop cannot stop a game's code from loading.
+// This is a speed-up, not an offline mode: playing needs a signed-in trainer and
+// a connection.
 precacheAndRoute(self.__WB_MANIFEST)
 
 // Take over the moment a new build finishes installing.
@@ -25,7 +27,7 @@ self.addEventListener('install', () => {
 })
 self.addEventListener('activate', () => self.clients.claim())
 
-// Media: cache-first from the bucket offlineCache filled. Never precached here.
+// Media: cache-first, filled as clips are played. Never precached here.
 // RangeRequestsPlugin lets cached media be served as 206 Partial Content, which
 // iOS Safari requires for <video> playback (it refuses a 200 response to a
 // Range request; Chromium/Quest tolerate it, but iPad Safari breaks).

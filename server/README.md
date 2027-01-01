@@ -61,7 +61,7 @@ All settings come from environment variables (or a `.env` file). See `.env.examp
 |---|---|---|
 | `DATABASE_URL` | SQLAlchemy Postgres URL | `postgresql+psycopg2://postgres:postgres@localhost:5432/autism_games` |
 | `SECRET_KEY` | JWT signing key — **set this in production** | insecure placeholder |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | Player token lifetime | `10080` (7 days) |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Player token lifetime | `86400` (60 days; renewed daily while the app is in use) |
 | `ADMIN_TOKEN_EXPIRE_MINUTES` | Admin token lifetime | `480` (8 hours) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Seed admin created on first start | `admin@autism-games.com` / `admin123` |
 | `CORS_ORIGINS` | Comma-separated allowed frontend origins | localhost dev ports |

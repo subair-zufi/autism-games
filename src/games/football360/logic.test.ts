@@ -119,11 +119,11 @@ describe('football360 logic (reciprocal turn-taking, identical to rollback)', ()
     expect(pointsFor(true, STREAK_LEN)).toBe(POINTS.first + POINTS.streakBonus)
   })
 
-  it('starsFor mirrors the lives-kept convention', () => {
-    expect(starsFor(true, 3)).toBe(3)
-    expect(starsFor(true, 2)).toBe(2)
-    expect(starsFor(true, 1)).toBe(1)
-    expect(starsFor(false, 0)).toBe(1)
+  it('starsFor counts slips, and always gives at least one star', () => {
+    expect(starsFor(0)).toBe(3)
+    expect(starsFor(1)).toBe(2)
+    expect(starsFor(2)).toBe(1)
+    expect(starsFor(20)).toBe(1)
   })
 })
 

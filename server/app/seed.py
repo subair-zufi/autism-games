@@ -40,6 +40,8 @@ def _ensure_columns() -> None:
         "REFERENCES students(id) ON DELETE SET NULL",
         "CREATE INDEX IF NOT EXISTS ix_game_events_student_id "
         "ON game_events (student_id)",
+        # When a step happened, as opposed to when it reached the server.
+        "ALTER TABLE game_events ADD COLUMN IF NOT EXISTS occurred_at TIMESTAMPTZ",
         # Mentor professional-profile fields.
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS designation VARCHAR(200)",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS organisation VARCHAR(200)",

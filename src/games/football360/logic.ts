@@ -4,7 +4,7 @@ import type { Difficulty } from '../../types'
  * Football 360 — reciprocal (contingent) turn-taking on a football ground.
  *
  * The immersive first-person copy of Roll-Back Buddy (see rollback/logic.ts):
- * identical rules, scoring, lives and difficulty ladder, but the child stands
+ * identical rules, scoring and difficulty ladder, but the child stands
  * ON the pitch at the centre spot and must *turn the view* (drag on screen, a
  * real head turn in VR) to find the teammate who is ready — the same lift
  * Museum 360 gives Museum Look.
@@ -188,12 +188,17 @@ export function classifyReturn(
   return rolledTo === rally.to ? 'correct' : 'wrong-partner'
 }
 
-/** 3 stars = all lives kept, 2 = one slip, 1 = finished (or kept trying). */
-export function starsFor(completed: boolean, livesLeft: number): number {
-  if (!completed) return 1
-  if (livesLeft >= 3) return 3
-  if (livesLeft === 2) return 2
-  return 1
+/**
+ * 3 stars = no slips, 2 = one slip, 1 = finished with more.
+ *
+ * Unlike Roll-Back Buddy there are no lives: every child plays every rally, as in
+ * the other five VR games. Ending on the third slip gave the children who needed
+ * the practice most the least of it, and left the study with the fewest trials for
+ * exactly those children.
+ */
+export function starsFor(slips: number): number {
+  if (slips === 0) return 3
+  return slips === 1 ? 2 : 1
 }
 
 /* ---- 360° pitch layout ------------------------------------------------------

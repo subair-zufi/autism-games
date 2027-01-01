@@ -19,7 +19,7 @@ createRoot(document.getElementById('root')!).render(
   </StrictMode>,
 )
 
-// Register the offline service worker (production build only; disabled in dev
+// Register the service worker (production build only; disabled in dev
 // via VitePWA devOptions so HMR isn't affected).
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   // The new worker calls skipWaiting and claims this page as soon as it
