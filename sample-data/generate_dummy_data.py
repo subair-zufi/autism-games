@@ -97,7 +97,7 @@ def make_events(game, level, sess_id, student_id, user_id, code, t0, acc, lat):
 
     def add(etype, payload=None, ev_score=None, gap=1500):
         t[0] += gap + random.randint(0, 1200)
-        base = {"xrPresenting": True, "inputMethod": method,
+        base = {"difficulty": level, "xrPresenting": True, "inputMethod": method,
                 "headYawContaminated": game in HEAD_YAW_GAMES,
                 "pageHiddenMs": 0, "pageHideCount": 0, "pageWasHidden": False}
         if method == "dwell":
@@ -711,7 +711,6 @@ readme_lines = [
     "codebook: item wording and value coding for ATEC, VR-PGS and user experience",
     "",
     "P-005 drops out: 5 visits and no T1. P-003 and P-008 attend fewer visits.",
-    "CAUTION: trials.level reads 'easy' for five games (all but identifyemotions360) because the app does not record difficulty on their trials. Use level_progress.",
     "All values are FAKE and improvement is built in. Do not report any result from this file.",
 ]
 for i, txt in enumerate(readme_lines, start=1):
