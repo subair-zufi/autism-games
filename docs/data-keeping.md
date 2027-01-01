@@ -35,12 +35,12 @@ form-equivalence checks. The exports are de-identified
    tag on gameplay sessions, no **enrollment/consent** fields. The confirmatory design
    (cluster-randomized, waitlist-controlled, T0/T1/T2) cannot be reconstructed from the
    database alone.
-2. **The primary outcome and the game data never meet inside the app.** Battery scores
+2. **The primary outcome and the game data never meet inside the app.** Outcome scores
    (`AssessmentScore`) are CSV import/export only; there is **no server `summary` endpoint**
-   and **no dashboard panel** that joins pre/post battery gains to in-game scores. The
+   and **no dashboard panel** that joins pre/post outcome changes to in-game scores. The
    `summary` sheet in the analysis guide exists *only in the Python dummy generator*, so the
-   primary-outcome join, RCI, and the NCT specificity contrast all happen off-platform.
-   (Both the battery and the ASSP are administered off-platform, so only their **scored
+   primary-outcome join and RCI happen off-platform.
+   (VR-PGS and ATEC are completed on paper, so only their **scored
    totals** enter the app — that part is by design, not a gap.)
 3. **Baseline characterization is thinner than the protocol requires** — **ISAA** severity,
    verbal/communication level, language of administration, and the IQ instrument/date are
@@ -66,14 +66,14 @@ Details and recommendations follow.
 | Play sessions | `game_sessions` | one row per game run | `startSession`/`endSession` |
 | **Gameplay steps** | `game_events` (+ JSONB `payload`) | one row per step/trial | `recordStep` (only when logged in) |
 | Level progression | `level_progress` | one row per (mentor, child, game, level) | `submitProgress` |
-| **Outcome scores** | `assessment_scores` | one row per entered score | CSV import (data manager / blinded tester); included in the all-raw ZIP |
+| **Outcome scores** | `assessment_scores` | one row per entered score | CSV import (data manager); included in the all-raw ZIP |
 | Admins | `admins` | dashboard operators | seed/admin |
 | Derived scores | *(none — computed on read)* | per trial / game / skill / participant / cohort | `scoring.py` |
 
 Only **logged-in** play is stored; anonymous play is a deliberate no-op
 (`analytics.ts`). Sessions/events attach the **active student** automatically, so
-attribution is per child. Battery scores are the one stream **not** produced by the app —
-they are typed by a blinded examiner and imported.
+attribution is per child. Outcome scores are the one stream **not** produced by the app —
+the data manager types them in from the paper forms and imports them.
 
 ---
 
@@ -90,7 +90,7 @@ they are typed by a blinded examiner and imported.
 | `gender` | str | **covariate** | Moderator (O4); free among Male/Female/Other. |
 | `autism_level` | str | **covariate** | DSM-5 Level 1/2/3. *Not* ISAA (see gap G3). |
 | `iq_score` | int | **covariate** | Feeds `iq_band`. No instrument/date/source recorded. |
-| `participant_code` | str | **pseudonymous key** | e.g. `P-2024-001`; unique across the whole study, and never re-issued — a withdrawn child's code is not handed to the next enrolment, so a score imported under it cannot land on the wrong child. The intended analysis id. Nullable — a child with no code is excluded from battery import and templates. |
+| `participant_code` | str | **pseudonymous key** | e.g. `P-2024-001`; unique across the whole study, and never re-issued — a withdrawn child's code is not handed to the next enrolment, so a score imported under it cannot land on the wrong child. The intended analysis id. Nullable — a child with no code is excluded from score import and templates. |
 | `rehabilitation_centre` | str | descriptive | Could proxy a site/cluster but is **not** used as one. |
 | `parent_guardian_name` | str | operational only | Direct identifier (consent/contact). |
 | `parent_contact` | str | operational only | Direct identifier. |
@@ -128,7 +128,7 @@ recorded (from `sample-data/raw_events.csv` + `useGameAnalytics.ts` enrichment):
 | Payload key(s) | Meaning | Used for |
 |---|---|---|
 | `correct`, `firstAttempt`, `attempt` | outcome + first-attempt flags | the scored trial; first-attempt accuracy |
-| `chance`, `n_options`(battery), `visibleCount` | guessing baseline / options on screen | chance-correction (`c`); `1/visibleCount` for pointing games |
+| `chance`, `n_options` (assessments), `visibleCount` | guessing baseline / options on screen | chance-correction (`c`); `1/visibleCount` for pointing games |
 | `latencyMs` | response latency (includes spoken-prompt time) | RT — **but** contaminated by TTS |
 | `latencyFromPromptEndMs` | clean RT (TTS `onend`) | the RT the SAP mandates — **only on 360 emotion games + Football 360** |
 | `hinted` | a hint fired before the answer | scaffold/process |
@@ -168,20 +168,16 @@ Per (child, `timepoint`, `instrument`, `form`, `rater_id`): `raw_score`, `n_opti
 `max_score`, `is_double_coded`, `assessed_on`, `notes`.
 
 - `timepoint` ∈ pre / post / followup (T0/T1/T2).
-- `instrument` ∈ `EIT` / `TOP` / `JAP` (near-transfer battery, **primary**) ·
-  `ASSP_TOTAL` + `ASSP_SR` / `ASSP_SPA` / `ASSP_DSB` (far transfer, **secondary**) ·
-  `NCT` / `SOUNDLOC` (discriminant control). Free-text, so any instrument name imports.
-- `form` = `A`/`B` on the battery and NCT (parallel forms); `SINGLE` on every ASSP row, since
-  a rating scale has no parallel forms.
-- `rater_id` + `is_double_coded` carry two different reliability designs in one pair of
-  columns: on the battery a second **video coder** (Cohen's κ), on the ASSP a second
-  independent **informant** (ICC). The instrument tells you which.
+- `instrument` ∈ `VRPGS_EMOTION` / `VRPGS_TURNTAKING` / `VRPGS_JOINTATTENTION` (**primary**) ·
+  `VRPGS_GENERALISATION` · `ATEC_TOTAL` / `ATEC_SPEECH` / `ATEC_SOCIABILITY` / `ATEC_SENSORY` /
+  `ATEC_HEALTH` (**secondary**, lower is better). Free-text, so any instrument name imports.
+- `form` is blank: neither scale has parallel forms.
+- `rater_id` + `is_double_coded` mark a second informant's VR-PGS (ICC).
 - Uniqueness is per (child, timepoint, instrument, form, rater) → a second coder or informant
   is a separate row, and re-import updates in place.
 
-**Relevance verdict:** the schema carries both measurement layers without change — it was
-general enough that adding the ASSP alongside the battery needed no migration. The problem is
-not the schema but that this table is **isolated** from the rest of the platform (§5, G2).
+**Relevance verdict:** the schema carries both measures without change, but holds scores only,
+not item responses, and this table is **isolated** from the rest of the platform (§5, G2).
 
 ---
 
@@ -203,11 +199,11 @@ not the schema but that this table is **isolated** from the rest of the platform
 skill breakdown, emotion confusion, weekly activity, recent list) and a
 Cohort comparison (group means ± SD by gender / autism level / age / IQ band). The **admin**
 dashboard shows platform totals, a per-game breakdown with skill score, an activity
-timeseries, a per-participant overview, and the CSV/battery exports.
+timeseries, a per-participant overview, and the CSV/score exports.
 
 **Critical interpretation caveat.** `delta` / `composite_delta` compares a game's **first
 vs last recorded session**, irrespective of study phase. It is a within-app improvement
-proxy, **not** the study's T0→T1 battery change and **not** an efficacy outcome. It is shown
+proxy, **not** the study's T0→T1 VR-PGS change and **not** an efficacy outcome. It is shown
 as a ▲/▼ chip next to scores and is easy to over-read. The SAP's efficacy tests run on
 `assessment_scores`, not on this chip. This should be labelled wherever it appears.
 
@@ -217,8 +213,8 @@ as a ▲/▼ chip next to scores and is easy to over-read. The SAP's efficacy te
 
 | Question (blueprint O1–O8 / analysis guide Q1–Q8) | Data that answers it | Status |
 |---|---|---|
-| O1 Near-transfer efficacy | `assessment_scores` (EIT/TOP/JAP) vs NCT | **stored, but not joined in-app** (G2) |
-| O1b Far transfer | `assessment_scores` (ASSP total + subscales) | **stored, but not joined in-app** (G2) |
+| O1 Efficacy (primary) | `assessment_scores` (VR-PGS domains) | **stored, but not joined in-app** (G2) |
+| O1b Wider change (secondary) | `assessment_scores` (ATEC total + subscales) | **stored, but not joined in-app** (G2) |
 | O2 In-game acquisition | `game_events` → `trials` (`first_attempt_correct` ~ trial index) | ✅ well covered |
 | O3 Dose–response | `game_sessions` → `dose` | ✅ covered |
 | O4 Moderation | `students` (age, gender, autism level, IQ) | ⚠️ covered but ISAA/verbal-level missing (G3) |
@@ -227,8 +223,8 @@ as a ▲/▼ chip next to scores and is easy to over-read. The SAP's efficacy te
 | O7 Confusions / sub-skills | `answer×picked`, `cue` | ✅ covered (`construct` only on archived social-norms events) |
 | O8 Reliability / psychometrics | `rater_id`, `is_double_coded`, `form` | ✅ schema present |
 | H1b Between-arm contrast | **arm + cluster** assignment | ❌ **not stored** (G1) |
-| H3 Reliable Change Index | battery pre/post + pilot SD | computed **off-platform** (G2) |
-| Missingness (ITT vs completer) | `has_post_battery`, "never played" | derived **off-platform**, not a stored flag (G1/G2) |
+| H2 Reliable Change Index | VR-PGS pre/post + pilot SD | computed **off-platform** (G2) |
+| Missingness (ITT vs completer) | T1 scores present, "never played" | derived **off-platform**, not a stored flag (G1/G2) |
 
 ---
 
@@ -246,7 +242,7 @@ windows, yet none of the following is captured:
   exist; export order falls back to `created_at`.
 - **Enrollment date, consent status, assent status, withdrawal date.** Consent is paper per
   the blueprint, but there is no per-participant flag even to gate analysis or to record
-  `has_post_battery` / dropout. Attrition analysis (SAP §8) has no structured source.
+  a dropout. Attrition analysis (SAP §8) has no structured source.
 
 *Impact:* H1b and any cluster-adjusted model cannot be run from platform data; ITT vs
 completer populations are reconstructed by hand.
@@ -254,13 +250,12 @@ completer populations are reconstructed by hand.
 ### G2 — The primary outcome never integrates with the game data in-app
 `assessment_scores` is **import/export CSV only**. There is:
 
-- **no server `summary` endpoint** — the per-participant `summary` sheet (with `eit_gain`,
-  `top_gain`, `jap_gain`, `assp_total_gain`, `nct_gain`, `has_post_battery`,
-  `composite_delta`) that the
+- **no server `summary` endpoint** — the per-participant `summary` sheet (outcome changes beside in-game
+  change) that the
   analysis guide centres on exists **only in `sample-data/generate_dummy_data.py`**, i.e. it
   is a documentation artifact, not a reproducible product export;
-- **no dashboard panel** showing battery scores, pre/post gains, the NCT specificity
-  contrast, or RCI — the admin dashboard surfaces only in-game telemetry;
+- **no dashboard panel** showing VR-PGS and ATEC scores, pre/post change, or RCI — the admin
+  dashboard surfaces only in-game telemetry;
 - no in-app computation of the confirmatory statistics.
 
 *Impact:* the study's headline analysis is done entirely off-platform in R/SPSS from two
@@ -307,7 +302,7 @@ are special-category data with no field-level handling. This is a DPDP-relevant 
 
 ### G6 — Missingness and data-quality rules are convention, not enforced
 "Never played a skill" (structural missing) vs zero, the "≥2 sessions / N trials" stability
-screen, and `has_post_battery` are all **analysis-time conventions** (analysis guide §3).
+screen, and the dropout flag are all **analysis-time conventions** (analysis guide §3).
 Nothing in the store distinguishes a structural blank from a genuine zero, and the
 instability screen is guidance, not a stored quality flag. A `*_delta` of 100 from a
 26-trial dropout (the sample's P-005) is exactly the artifact this leaves in the data.
@@ -327,15 +322,15 @@ limits O2's RT strand.
    on `game_sessions` a **study-phase/timepoint** tag or an enrollment→window mapping so
    intervention sessions are identifiable. (G1)
 2. Add a **participant enrollment/status** record: enrollment date, consent flag, assent
-   flag, withdrawal date, and a stored **`has_post_battery`** — so ITT/completer and
+   flag, withdrawal date, and a stored **has-post-scores** flag — so ITT/completer and
    attrition analyses have a source. (G1)
 
 **P0 — closes the outcome loop**
 3. Build a server **`summary` export/endpoint** that joins `assessment_scores` gains to the
    standardised in-game scores per participant (the shape the analysis guide already
    documents), so the primary-outcome table is reproducible from the product, not a script. (G2)
-4. Add a dashboard **Outcomes panel**: pre/post battery per instrument, the ASSP alongside
-   it, the trained-vs-NCT specificity view, and RCI per child. (G2)
+4. Add a dashboard **Outcomes panel**: pre/post VR-PGS domains with ATEC alongside, and RCI
+   per child. (G2)
 
 **P1 — data quality & scope**
 5. Add **`isaa_score`** (numeric, alongside `iq_score`, with a band for grouping),
@@ -364,7 +359,7 @@ limits O2's RT strand.
 ## 7. One-line answer to the brief
 
 The app keeps a **rich, well-instrumented per-trial telemetry stream and a clean
-outcome-score table** (near-transfer battery, ASSP and control in one schema), and its **covariates are appropriate** — but it is **missing the
+outcome-score table** (VR-PGS and ATEC in one schema), and its **covariates are appropriate** — but it is **missing the
 study-design scaffolding** (arm, cluster, timepoint, consent/enrollment), the **in-app
 integration and display of the primary outcome**, part of the **protocol-mandated baseline
 characterization** (ISAA severity, verbal level), any **structured
