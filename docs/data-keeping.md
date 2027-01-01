@@ -66,14 +66,14 @@ Details and recommendations follow.
 | Play sessions | `game_sessions` | one row per game run | `startSession`/`endSession` |
 | **Gameplay steps** | `game_events` (+ JSONB `payload`) | one row per step/trial | `recordStep` (only when logged in) |
 | Level progression | `level_progress` | one row per (mentor, child, game, level) | `submitProgress` |
-| **Outcome scores** | `assessment_scores` | one row per entered score | CSV import (data manager / blinded tester); included in the all-raw ZIP |
+| **Outcome scores** | `assessment_scores` | one row per entered score | CSV import (data manager); included in the all-raw ZIP |
 | Admins | `admins` | dashboard operators | seed/admin |
 | Derived scores | *(none — computed on read)* | per trial / game / skill / participant / cohort | `scoring.py` |
 
 Only **logged-in** play is stored; anonymous play is a deliberate no-op
 (`analytics.ts`). Sessions/events attach the **active student** automatically, so
 attribution is per child. Outcome scores are the one stream **not** produced by the app —
-they are typed by a blinded examiner and imported.
+the data manager types them in from the paper forms and imports them.
 
 ---
 
